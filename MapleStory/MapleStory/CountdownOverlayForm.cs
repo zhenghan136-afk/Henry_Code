@@ -22,10 +22,17 @@ namespace MapleStory
         private const int WS_EX_NOACTIVATE = 0x08000000;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
 
+        private sealed class OverlayLabel : Label
+        {
+            protected override void WndProc(ref Message m)
+            {
+                // 讓整個浮窗（包括文字）由同一個視窗接收滑鼠拖曳。
+                if (m.Msg == 0x84) { m.Result = (IntPtr)(-1); return; }
+                base.WndProc(ref m);
+            }
+        }
         private readonly Label _label;
         private bool _clickThrough = true;
-        private Point _dragOffset;
-        private bool _dragging;
 
         public CountdownOverlayForm()
         {
@@ -38,7 +45,7 @@ namespace MapleStory
             Size = new Size(190, 52);
             Text = string.Empty; // 標題留空，避免被主程式的視窗關鍵字搜尋誤判成遊戲視窗
 
-            _label = new Label
+            _label = new OverlayLabel
             {
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleCenter,
@@ -48,13 +55,6 @@ namespace MapleStory
             };
             Controls.Add(_label);
 
-            // 可拖曳模式時，點在文字上也要能拖動視窗
-            _label.MouseDown += OnDragStart;
-            _label.MouseMove += OnDragMove;
-            _label.MouseUp += OnDragEnd;
-            MouseDown += OnDragStart;
-            MouseMove += OnDragMove;
-            MouseUp += OnDragEnd;
         }
 
         protected override CreateParams CreateParams
@@ -71,6 +71,7 @@ namespace MapleStory
         protected override bool ShowWithoutActivation => true;
 
         public void SetText(string text) => _label.Text = text;
+        public void FitText(string widest) => ClientSize = TextRenderer.MeasureText(widest, _label.Font) + new Size(36, 22);
 
         public void SetHighlighted(bool highlighted)
         {
@@ -83,6 +84,7 @@ namespace MapleStory
             set
             {
                 _clickThrough = value;
+                _label.Cursor = value ? Cursors.Default : Cursors.SizeAll;
                 if (!IsHandleCreated) return;
 
                 int exStyle = GetWindowLong(Handle, GWL_EXSTYLE);
@@ -98,19 +100,15 @@ namespace MapleStory
             ClickThrough = _clickThrough; // handle 建立後才能真正套用樣式
         }
 
-        private void OnDragStart(object? sender, MouseEventArgs e)
+        protected override void WndProc(ref Message m)
         {
-            if (_clickThrough || e.Button != MouseButtons.Left) return;
-            _dragging = true;
-            _dragOffset = e.Location;
+            const int WM_NCHITTEST = 0x84, HTCAPTION = 2, HTTRANSPARENT = -1;
+            if (m.Msg == WM_NCHITTEST)
+            {
+                m.Result = (IntPtr)(_clickThrough ? HTTRANSPARENT : HTCAPTION);
+                return;
+            }
+            base.WndProc(ref m);
         }
-
-        private void OnDragMove(object? sender, MouseEventArgs e)
-        {
-            if (!_dragging) return;
-            Location = new Point(Location.X + e.X - _dragOffset.X, Location.Y + e.Y - _dragOffset.Y);
-        }
-
-        private void OnDragEnd(object? sender, MouseEventArgs e) => _dragging = false;
     }
 }

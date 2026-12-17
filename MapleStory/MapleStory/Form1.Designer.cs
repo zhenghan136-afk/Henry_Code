@@ -36,6 +36,8 @@
             txtWindowTitle = new TextBox();
             btnCastSet3 = new Button();
             lblSet3Countdown = new Label();
+            lblSet1Interval = new Label();
+            numSet1Interval = new NumericUpDown();
             chkOverlay = new CheckBox();
             btnMoveOverlay = new Button();
             chkMpMonitor = new CheckBox();
@@ -46,6 +48,7 @@
             btnCalibrateMp = new Button();
             lblMpStatus = new Label();
             ((System.ComponentModel.ISupportInitialize)numMpThreshold).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)numSet1Interval).BeginInit();
             SuspendLayout();
             // 
             // btnStart
@@ -123,6 +126,25 @@
             lblSet3Countdown.TabIndex = 14;
             lblSet3Countdown.Text = "倒數：未開始";
             lblSet3Countdown.Visible = false;
+            //
+            // lblSet1Interval
+            //
+            lblSet1Interval.AutoSize = true;
+            lblSet1Interval.Location = new Point(250, 24);
+            lblSet1Interval.Name = "lblSet1Interval";
+            lblSet1Interval.Size = new Size(200, 20);
+            lblSet1Interval.TabIndex = 17;
+            lblSet1Interval.Text = "Set 1 攻擊間隔 (ms)，含隨機 ±15：";
+            //
+            // numSet1Interval
+            //
+            numSet1Interval.Location = new Point(250, 48);
+            numSet1Interval.Maximum = new decimal(new int[] { 2000, 0, 0, 0 });
+            numSet1Interval.Minimum = new decimal(new int[] { 16, 0, 0, 0 });
+            numSet1Interval.Name = "numSet1Interval";
+            numSet1Interval.Size = new Size(80, 27);
+            numSet1Interval.TabIndex = 18;
+            numSet1Interval.Value = new decimal(new int[] { 50, 0, 0, 0 });
             //
             // chkOverlay
             //
@@ -226,6 +248,8 @@
             Controls.Add(chkMpMonitor);
             Controls.Add(btnMoveOverlay);
             Controls.Add(chkOverlay);
+            Controls.Add(numSet1Interval);
+            Controls.Add(lblSet1Interval);
             Controls.Add(lblSet3Countdown);
             Controls.Add(btnCastSet3);
             Controls.Add(txtWindowTitle);
@@ -238,6 +262,7 @@
             Text = "Form1";
             Load += Form1_Load;
             ((System.ComponentModel.ISupportInitialize)numMpThreshold).EndInit();
+            ((System.ComponentModel.ISupportInitialize)numSet1Interval).EndInit();
             ResumeLayout(false);
             PerformLayout();
         }
@@ -252,6 +277,8 @@
         private TextBox txtWindowTitle;
         private Button btnCastSet3;
         private Label lblSet3Countdown;
+        private Label lblSet1Interval;
+        private NumericUpDown numSet1Interval;
         private CheckBox chkOverlay;
         private Button btnMoveOverlay;
         private CheckBox chkMpMonitor;
