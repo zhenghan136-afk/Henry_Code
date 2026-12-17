@@ -5,7 +5,7 @@ public partial class Form1
     private sealed record Bar(Rectangle Area, Size Client, float Hue, float Saturation);
     private Bar? _hp;
     private CancellationTokenSource? _hpCts;
-    private readonly CheckBox hpEnabled = Toggle("啟用自動補血"), showHp = Toggle("顯示 HP 浮窗", true),
+    private readonly CheckBox hpEnabled = Toggle("啟用自動補血"), showHp = Toggle("顯示 HP", true),
         startHp = Toggle("啟動助手時開啟 HP 監控"), hpWarn = Toggle("連續補血未回升時提醒", true);
     private readonly NumericUpDown hpPercent = Number(50, 1, 100), hpPoll = Number(200,100,5000), hpCooldown = Number(500,100,10000);
     private readonly ComboBox hpKey = new() { DropDownStyle = ComboBoxStyle.DropDownList };
@@ -14,25 +14,56 @@ public partial class Form1
     private readonly Button hpCalibrate = new() { Text = "校準 HP 範圍" };
     private bool _hpStale, _hpMuted;
 
-    private void BuildHealthPage(Control page)
+    // HP 與 MP 共用同一頁、同一套欄位排列，左右對照設定；右側一欄是合併後的狀態浮窗。
+    private void BuildVitalsPage(Control page)
     {
-        Caption(page, "HP 監控  /  自動補血", 22, 14, 420, true);
+        const int width = 290;
         hpKey.Items.AddRange(PotionKeyMap.Keys.Cast<object>().ToArray());
-        Put(page, hpEnabled, 22, 60, 320);
-        Field(page, "補血低於 (%)", hpPercent, 110);
-        Field(page, "補血按鍵", hpKey, 160);
-        Field(page, "偵測間隔 (ms)", hpPoll, 210);
-        Field(page, "補血冷卻 (ms)", hpCooldown, 260);
-        Put(page, hpCalibrate, 22, 322, 315, 44);
+        chkMpMonitor.Text = "啟用自動補魔";
+
+        void Column(int x, string title, Color accent, CheckBox enabled, ProgressBar bar,
+            (string Caption, Control Input)[] fields, CheckBox warn, Button calibrate, Label status)
+        {
+            Caption(page, title, x, 12, width, true).ForeColor = accent;
+            Put(page, enabled, x, 52, width);
+            Put(page, bar, x, 92, width, 20);
+            int y = 124;
+            foreach (var (caption, input) in fields)
+            {
+                Caption(page, caption, x, y, 138);
+                Put(page, input, x + 140, y + 2, width - 140);
+                y += 42;
+            }
+            Put(page, warn, x, y + 2, width);
+            Put(page, calibrate, x, y + 42, width, 40);
+            Put(page, status, x, y + 88, width, 60);
+        }
+
+        Column(20, "HP  ·  自動補血", Color.FromArgb(196, 36, 52), hpEnabled, hpBar,
+            new (string, Control)[] { ("補血低於 (%)", hpPercent), ("補血按鍵", hpKey), ("偵測間隔 (ms)", hpPoll), ("補血冷卻 (ms)", hpCooldown) },
+            hpWarn, hpCalibrate, hpStatus);
+        Column(335, "MP  ·  自動補魔", Blue, chkMpMonitor, mpBar,
+            new (string, Control)[] { ("補魔低於 (%)", numMpThreshold), ("補魔按鍵", cmbMpPotionKey), ("偵測間隔 (ms)", mpPoll), ("補魔冷卻 (ms)", mpCooldown) },
+            potionWarning, btnCalibrateMp, lblMpStatus);
         hpCalibrate.Click += async (_, _) => await Calibrate(true);
         hpEnabled.CheckedChanged += async (_, _) => await ChangeMonitor(true);
-        Put(page, showHp, 460, 60, 440);
-        Put(page, hpWarn, 460, 110, 445);
-        Put(page, lockHp, 460, 160, 300, 42);
-        lockHp.Click += (_, _) => ToggleLock(true);
-        Put(page, hpBar, 460, 235, 420, 26);
-        Put(page, hpStatus, 460, 270, 480, 90);
-        Caption(page, "補滿 HP 後框選紅色血條，選擇補血按鍵再啟用。浮窗顯示目前百分比 / 設定百分比。", 22, 398, 910);
+
+        const int ox = 650;
+        Caption(page, "狀態浮窗", ox, 12, width, true);
+        Put(page, showHp, ox, 52, width);
+        Put(page, showMp, ox, 92, width);
+        Put(page, chkOverlay, ox, 132, width);
+        Put(page, new Label { Text = "技能警報依「技能監控」頁的「浮動提醒」顯示在同一個浮窗。", ForeColor = Color.DimGray }, ox, 170, width, 48);
+        Put(page, lockOverlay, ox, 228, width, 40);
+        lockOverlay.Click += (_, _) => ToggleOverlayLock();
+        ActionButton(page, "重設浮窗位置", ox, 276, width, (_, _) => ResetOverlayPosition());
+        Put(page, new Label
+        {
+            Text = "HP、MP、Set 3 倒數與警報合併在同一個浮窗，依啟用項目自動增減行數，格式為「目前 / 門檻」。" +
+                   "解鎖時可直接拖曳，位置自動儲存；鎖定後滑鼠點擊會穿透到遊戲。\n校準前請先補滿再框選紅色 / 藍色橫條。",
+            ForeColor = Color.DimGray
+        }, ox, 322, width, 130);
+        RefreshOverlay();
     }
 
     // 先擷取遊戲畫面，再從使用者實際看到的同一幀取樣。
@@ -179,8 +210,9 @@ public partial class Form1
         catch (Exception ex) { stopped += "：" + ex.Message; }
         finally
         {
-            if (hp) { _hpCts = null; _hpStale = _hpMuted = false; _hpPopup?.Hide(); }
-            else { _mpMonitorCts = null; ResetPotion(); _mpPopup?.Hide(); }
+            if (hp) { _hpCts = null; _hpStale = _hpMuted = false; }
+            else { _mpMonitorCts = null; ResetPotion(); }
+            RefreshOverlay();
             toggle.Checked = false;
             toggle.Enabled = keyBox.Enabled = threshold.Enabled = calibrate.Enabled = true;
             txtWindowTitle.Enabled = !HasActiveWork;

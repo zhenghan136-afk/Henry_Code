@@ -6,62 +6,101 @@ public partial class Form1
 {
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hwnd);
-    private readonly CheckBox showMp = Toggle("補魔時顯示 MP 浮窗", true);
-    private CountdownOverlayForm? _mpPopup, _hpPopup;
-    private Point? _mpPosition, _hpPosition;
-    private readonly Button lockMp = new(), lockHp = new();
-    private bool _lockMp, _lockHp;
 
-    private void ToggleLock(bool hp)
+    // HP、MP、Set 3 倒數與警報合併成同一個浮窗，只需要調整一次位置、鎖定一次。
+    private readonly CheckBox showMp = Toggle("顯示 MP", true);
+    private StatusOverlayForm? _statusOverlay;
+    private Point? _overlayPosition;
+    private bool _overlayLocked;
+    private readonly Button lockOverlay = new();
+    private string _set3OverlayText = "倒數：未開始";
+    private bool _set3OverlayHighlight;
+    private string? _alertText;
+
+    private static readonly Color HpAccent = Color.FromArgb(255, 96, 104), MpAccent = Color.FromArgb(88, 160, 255),
+        Set3Accent = Color.FromArgb(255, 196, 64), AlertAccent = Color.FromArgb(255, 122, 60);
+
+    private void ToggleOverlayLock()
     {
-        if (hp) _lockHp = !_lockHp; else _lockMp = !_lockMp;
+        _overlayLocked = !_overlayLocked;
         ScheduleSave();
-        RefreshMpPopup();
+        RefreshOverlay();
     }
 
-    private void RefreshMpPopup()
+    private void ResetOverlayPosition()
     {
-        RefreshBarPopup(true, ref _hpPopup);
-        RefreshBarPopup(false, ref _mpPopup);
+        _overlayPosition = null;
+        if (_statusOverlay != null) _statusOverlay.Location = DefaultOverlayLocation(_statusOverlay.Size);
+        ScheduleSave();
     }
 
-    private void RefreshBarPopup(bool hp, ref CountdownOverlayForm? popup)
+    // 目前讀值；未監控或讀值無效（遊戲不在前景、量測失敗）時回傳 null。
+    private int? VitalReading(bool hp)
     {
+        if (hp ? _hpCts == null : _mpMonitorCts == null) return null;
         string name = hp ? "HP" : "MP";
-        bool locked = hp ? _lockHp : _lockMp;
-        (hp ? lockHp : lockMp).Text = locked ? $"解鎖 {name} 浮窗以拖曳" : $"鎖定 {name} 浮窗（點擊穿透）";
-        if (_closing || _selecting || (hp ? _hpCts == null || !showHp.Checked : _mpMonitorCts == null || !showMp.Checked))
+        bool valid = IsGameWindowActive(out _) && (hp ? hpStatus : lblMpStatus).Text.StartsWith("目前 " + name);
+        return valid ? (hp ? hpBar : mpBar).Value : null;
+    }
+
+    private OverlayRow VitalRow(bool hp)
+    {
+        int threshold = (int)(hp ? hpPercent : numMpThreshold).Value;
+        int? current = VitalReading(hp);
+        return new OverlayRow(hp ? "HP" : "MP", $"{(current?.ToString() ?? "--")}% / {threshold}%",
+            hp ? HpAccent : MpAccent, current < threshold);
+    }
+
+    private void RefreshOverlay()
+    {
+        lockOverlay.Text = _overlayLocked ? "解鎖浮窗以拖曳" : "鎖定浮窗（點擊穿透）";
+        var rows = new List<OverlayRow>();
+        // 框選畫面時一律隱藏，避免浮窗被拍進校準快照
+        if (!_closing && !_selecting)
         {
-            popup?.Hide();
+            if (_hpCts != null && showHp.Checked) rows.Add(VitalRow(true));
+            if (_mpMonitorCts != null && showMp.Checked) rows.Add(VitalRow(false));
+            if (chkOverlay.Checked && (currentTemplate == 3 || _set3CountdownTimer.Enabled))
+                rows.Add(new OverlayRow("Set 3", _set3OverlayText, Set3Accent, _set3OverlayHighlight));
+            if (_alertText != null && floating.Checked)
+                rows.Add(new OverlayRow("警報", _alertText, AlertAccent, true));
+        }
+        if (rows.Count == 0)
+        {
+            _statusOverlay?.Hide();
             return;
         }
-        if (popup == null)
+        if (_statusOverlay == null || _statusOverlay.IsDisposed)
         {
-            var screen = Screen.FromControl(this).WorkingArea;
-            var saved = hp ? _hpPosition : _mpPosition;
-            popup = new CountdownOverlayForm
+            var overlay = new StatusOverlayForm();
+            overlay.SetRows(rows);
+            var size = overlay.Size;
+            overlay.Location = _overlayPosition is Point pos && Screen.AllScreens.Any(s => s.WorkingArea.Contains(new Rectangle(pos, size)))
+                ? pos : DefaultOverlayLocation(size);
+            overlay.LocationChanged += (_, _) =>
             {
-                Text = $"{name} 浮窗",
-                BackColor = hp ? Color.FromArgb(140, 25, 48) : Color.FromArgb(12, 52, 109),
-            };
-            popup.FitText($"{name}  100% / 100%");
-            var size = popup.Size;
-            popup.Location = saved is Point pos && Screen.AllScreens.Any(s => s.WorkingArea.Contains(new Rectangle(pos,size)))
-                ? pos : new Point(screen.Left + 22, screen.Top + screen.Height/2 - (hp ? 2 : 1)*(popup.Height+12) - 55);
-            popup.LocationChanged += (sender, _) =>
-            {
-                var location = ((Form)sender!).Location;
-                if (hp) _hpPosition = location; else _mpPosition = location;
+                _overlayPosition = overlay.Location;
                 ScheduleSave();
             };
+            _statusOverlay = overlay;
         }
-        if (popup.ClickThrough != locked) popup.ClickThrough = locked;
-        int threshold = (int)(hp ? hpPercent : numMpThreshold).Value;
-        int current = (hp ? hpBar : mpBar).Value;
-        bool valid = IsGameWindowActive(out _) && (hp ? hpStatus : lblMpStatus).Text.StartsWith("目前 " + name);
-        popup.SetText($"{name}  {(valid ? current.ToString() : "--")}% / {threshold}%");
-        popup.SetHighlighted(valid && current < threshold);
-        if (!popup.Visible) popup.Show();
+        _statusOverlay.SetRows(rows);
+        if (_statusOverlay.ClickThrough != _overlayLocked) _statusOverlay.ClickThrough = _overlayLocked;
+        if (!_statusOverlay.Visible) _statusOverlay.Show();
+    }
+
+    // 預設擺在遊戲視窗客戶區的右上角附近；找不到遊戲視窗就擺在主螢幕右上角
+    private Point DefaultOverlayLocation(Size size)
+    {
+        IntPtr gameHwnd = FindGameWindow();
+        if (gameHwnd != IntPtr.Zero)
+        {
+            Rectangle clientRect = GetGameClientScreenRect(gameHwnd);
+            if (clientRect.Width > size.Width && clientRect.Height > size.Height)
+                return new Point(clientRect.Right - size.Width - 20, clientRect.Y + 20);
+        }
+        Rectangle screen = Screen.FromControl(this).WorkingArea;
+        return new Point(screen.Right - size.Width - 20, screen.Y + 20);
     }
 
     private static bool HasPattern(Bitmap sample)

@@ -116,7 +116,6 @@ namespace MapleStory
         // Set 3 的施放有自己的取消來源：它不走 Start/Stop 的 _cts，
         // 少了這個就沒有任何辦法中止卡在「等待遊戲視窗回到前景」的施放。
         private CancellationTokenSource? _set3Cts;
-        private CountdownOverlayForm? _overlay;
 
         // 校準時學到的血條填滿色（以色相 + 飽和度表示，對亮度漸層與分隔線免疫）
         private float _mpRefHue = 0f;
@@ -179,8 +178,6 @@ namespace MapleStory
             bool isSet3 = currentTemplate == 3;
             btnCastSet3.Visible = isSet3;
             lblSet3Countdown.Visible = isSet3;
-            chkOverlay.Visible = isSet3;
-            btnMoveOverlay.Visible = isSet3 && chkOverlay.Checked;
         }
 
         // 同步更新狀態列文字與標題列，這樣即使視窗被切到背景／縮到工作列，
@@ -233,11 +230,9 @@ namespace MapleStory
                 return;
             }
             pulse.Stop();
-            _mpPopup?.Close();
-            _hpPopup?.Close();
             _saveTimer.Stop();
             if (!_loadFailed) SaveSettings();
-            _overlay?.Close(); // 浮動視窗不屬於主視窗，不主動關閉的話程式不會真正結束
+            _statusOverlay?.Close(); // 浮動視窗不屬於主視窗，不主動關閉的話程式不會真正結束
             UnregisterHotKey(this.Handle, STOP_HOTKEY_ID);
             UnregisterHotKey(this.Handle, CAST_HOTKEY_ID);
             base.OnFormClosing(e);
@@ -575,8 +570,9 @@ namespace MapleStory
 
             lblSet3Countdown.Text = "倒數：已停止";
             lblSet3Countdown.ForeColor = SystemColors.ControlText;
-            _overlay?.SetText("倒數：已停止");
-            _overlay?.SetHighlighted(false);
+            _set3OverlayText = "倒數：已停止";
+            _set3OverlayHighlight = false;
+            RefreshOverlay();
         }
 
         // ==========================================
@@ -708,63 +704,13 @@ namespace MapleStory
 
             lblSet3Countdown.Text = text;
             lblSet3Countdown.ForeColor = highlight ? Color.Red : SystemColors.ControlText;
-            _overlay?.SetText(text);
-            _overlay?.SetHighlighted(highlight);
+            _set3OverlayText = text;
+            _set3OverlayHighlight = highlight;
+            RefreshOverlay();
         }
 
-        private void chkOverlay_CheckedChanged(object sender, EventArgs e)
-        {
-            btnMoveOverlay.Visible = chkOverlay.Checked;
-
-            if (chkOverlay.Checked)
-            {
-                if (_overlay == null || _overlay.IsDisposed)
-                {
-                    _overlay = new CountdownOverlayForm();
-                    _overlay.Location = GetDefaultOverlayLocation();
-                }
-                _overlay.Show();
-                if (_set3CountdownTimer.Enabled)
-                {
-                    UpdateSet3CountdownLabel();
-                }
-                else
-                {
-                    _overlay.SetText("倒數：未開始");
-                    _overlay.SetHighlighted(false);
-                }
-            }
-            else
-            {
-                _overlay?.Hide();
-            }
-        }
-
-        // 預設擺在遊戲視窗客戶區的右上角附近；找不到遊戲視窗就擺在主螢幕右上角
-        private Point GetDefaultOverlayLocation()
-        {
-            IntPtr gameHwnd = FindGameWindow();
-            if (gameHwnd != IntPtr.Zero)
-            {
-                Rectangle clientRect = GetGameClientScreenRect(gameHwnd);
-                if (clientRect.Width > 0 && clientRect.Height > 0)
-                {
-                    return new Point(clientRect.Right - 220, clientRect.Y + 20);
-                }
-            }
-
-            Rectangle screen = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
-            return new Point(screen.Right - 220, screen.Y + 20);
-        }
-
-        private void btnMoveOverlay_Click(object sender, EventArgs e)
-        {
-            if (_overlay == null || _overlay.IsDisposed) return;
-
-            // 解鎖時關閉點擊穿透才拖得動，拖好後再鎖回去恢復不擋滑鼠
-            _overlay.ClickThrough = !_overlay.ClickThrough;
-            btnMoveOverlay.Text = _overlay.ClickThrough ? "解鎖位置（可拖曳）" : "鎖定位置（完成拖曳）";
-        }
+        // Set 3 倒數已併入合併狀態浮窗，勾選只決定要不要顯示那一行
+        private void chkOverlay_CheckedChanged(object sender, EventArgs e) => RefreshOverlay();
 
         // 每次呼叫響一短聲（由計時器每秒觸發一次）。
         // Console.Beep 是同步阻塞的，丟到背景執行緒才不會卡住整個介面。
@@ -804,7 +750,7 @@ namespace MapleStory
                 // 【重要】排除本工具自己的視窗：標題「MapleStory 控制器」同樣包含關鍵字，
                 // 若不排除，校準時會把縮到最小的自己當成遊戲視窗，取到 0x0 的客戶區而崩潰。
                 if (hWnd == this.Handle) return true;
-                if (_overlay != null && !_overlay.IsDisposed && hWnd == _overlay.Handle) return true;
+                if (_statusOverlay != null && !_statusOverlay.IsDisposed && hWnd == _statusOverlay.Handle) return true;
 
                 // 最小化的視窗客戶區是 0x0，一樣不能拿來當擷取目標
                 if (IsIconic(hWnd)) return true;

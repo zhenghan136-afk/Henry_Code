@@ -39,7 +39,6 @@
             lblSet1Interval = new Label();
             numSet1Interval = new NumericUpDown();
             chkOverlay = new CheckBox();
-            btnMoveOverlay = new Button();
             chkMpMonitor = new CheckBox();
             lblMpThreshold = new Label();
             numMpThreshold = new NumericUpDown();
@@ -153,21 +152,9 @@
             chkOverlay.Name = "chkOverlay";
             chkOverlay.Size = new Size(150, 24);
             chkOverlay.TabIndex = 15;
-            chkOverlay.Text = "顯示倒數浮動視窗";
+            chkOverlay.Text = "顯示 Set 3 倒數";
             chkOverlay.UseVisualStyleBackColor = true;
-            chkOverlay.Visible = false;
             chkOverlay.CheckedChanged += chkOverlay_CheckedChanged;
-            //
-            // btnMoveOverlay
-            //
-            btnMoveOverlay.Location = new Point(615, 248);
-            btnMoveOverlay.Name = "btnMoveOverlay";
-            btnMoveOverlay.Size = new Size(160, 32);
-            btnMoveOverlay.TabIndex = 16;
-            btnMoveOverlay.Text = "解鎖位置（可拖曳）";
-            btnMoveOverlay.UseVisualStyleBackColor = true;
-            btnMoveOverlay.Visible = false;
-            btnMoveOverlay.Click += btnMoveOverlay_Click;
             //
             // chkMpMonitor
             //
@@ -246,7 +233,6 @@
             Controls.Add(numMpThreshold);
             Controls.Add(lblMpThreshold);
             Controls.Add(chkMpMonitor);
-            Controls.Add(btnMoveOverlay);
             Controls.Add(chkOverlay);
             Controls.Add(numSet1Interval);
             Controls.Add(lblSet1Interval);
@@ -280,7 +266,6 @@
         private Label lblSet1Interval;
         private NumericUpDown numSet1Interval;
         private CheckBox chkOverlay;
-        private Button btnMoveOverlay;
         private CheckBox chkMpMonitor;
         private Label lblMpThreshold;
         private NumericUpDown numMpThreshold;

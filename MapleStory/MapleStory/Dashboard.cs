@@ -14,6 +14,11 @@ public partial class Form1
         scan = Number(500, 200, 5000), verify = Number(2000, 500, 15000), limit = Number(3, 1, 10);
     private readonly ComboBox direction = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly ProgressBar mpBar = new();
+    // 主控制台上的 HP / MP 摘要，只顯示讀值，設定一律在「HP / MP 監控」頁
+    private readonly ProgressBar homeHpBar = new(), homeMpBar = new();
+    private readonly Label homeHpText = new(), homeMpText = new();
+    private TabControl? _tabs;
+    private TabPage? _vitalsPage;
     private readonly Label step = new(), time = new(), detail = new(), tip = new(), banner = new(), summary = new();
     private readonly Button pause = new();
     private readonly System.Windows.Forms.Timer pulse = new() { Interval = 200 };
@@ -75,9 +80,10 @@ public partial class Form1
         }
         var home = Page("主控制台");
         var behavior = Page("行為設定");
-        var mp = Page("MP 監控");
+        _tabs = tabs;
+        _vitalsPage = Page("HP / MP 監控");
         var skills = Page("技能監控");
-        BuildHealthPage(Page("HP 監控"));
+        BuildVitalsPage(_vitalsPage);
         BuildSettingsPage(Page("設定與備份"));
         Caption(this, "MapleStory  助手", 22, 12, 198, true);
         Put(this, lblStatus, 228, 12, 350);
@@ -94,12 +100,17 @@ public partial class Form1
         Put(home, lblSet3Countdown, 182, 107, 198);
         Put(home, manual, 22, 153, 310);
         Field(home, "恢復延遲 (ms)", resume, 194);
-        Put(home, chkMpMonitor, 22, 248, 310);
-        Caption(home, "MP", 22, 289, 50);
-        Put(home, mpBar, 76, 296, 260, 19);
-        Field(home, "補魔門檻 (%)", numMpThreshold, 330);
-        Field(home, "補魔按鍵", cmbMpPotionKey, 374);
-        Put(home, btnCalibrateMp, 22, 420, 314);
+        Caption(home, "HP / MP", 22, 244, 170, true);
+        Caption(home, "HP", 22, 286, 50).ForeColor = Color.FromArgb(196, 36, 52);
+        Put(home, homeHpBar, 76, 293, 168, 19);
+        Put(home, homeHpText, 252, 286, 100);
+        Caption(home, "MP", 22, 326, 50).ForeColor = Blue;
+        Put(home, homeMpBar, 76, 333, 168, 19);
+        Put(home, homeMpText, 252, 326, 100);
+        ActionButton(home, "HP / MP 監控設定", 22, 376, 314, (_, _) =>
+        {
+            if (_tabs != null && _vitalsPage != null) _tabs.SelectedTab = _vitalsPage;
+        }).Height = 44;
         var flow = Put(home, new Panel { BackColor = Color.FromArgb(247, 250, 255) }, 383, 14, 561, 438);
         Caption(flow, "指令流程", 20, 12, 280, true);
         Put(flow, step, 18, 60, 523, 54);
@@ -117,22 +128,11 @@ public partial class Form1
         Field(behavior, "先後順序", direction, 178);
         Caption(behavior, "移動後可能偏離原位，請先在安全位置測試。", 22, 236, 480);
         Caption(behavior, "Set 3  ·  技能倒數", 520, 20, 320, true);
-        Put(behavior, chkOverlay, 520, 77, 350);
-        Put(behavior, btnMoveOverlay, 520, 128, 290);
-        Caption(behavior, "切到 Set 3 可使用 F5 施放及設定浮動視窗。", 520, 190, 437);
+        Put(behavior, new Label { Text = "切到 Set 3 可使用 F5 施放。倒數會顯示在合併狀態浮窗，" +
+            "在「HP / MP 監控」頁勾選「顯示 Set 3 倒數」即可。" }, 520, 70, 420, 80);
         Caption(behavior, "暫停保留模式進度，技能辨識和補魔持續，補放暫停。F11 停止全部。", 22, 350, 900);
-        Caption(mp, "MP 監控  /  時間設定", 22, 20, 420, true);
-        Field(mp, "偵測間隔 (ms)", mpPoll, 81);
-        Field(mp, "補魔冷卻 (ms)", mpCooldown, 137);
-        Put(mp, potionWarning, 22, 200, 420);
-        Put(mp, showMp, 465, 81, 374);
-        Put(mp, lockMp, 465, 137, 320, 42);
-        lockMp.Click += (_, _) => ToggleLock(false);
-        Caption(mp, "請先補滿 MP，在主控制台校準藍色 MP 條，再勾選啟用 MP 監控。", 22, 270, 890);
-        Caption(mp, "實際補魔間隔包含偵測、冷卻與擷取時間。手動接管期間持續監控。", 22, 315, 890);
         lblMpThreshold.Visible = lblMpPotionKey.Visible = false;
-        Put(this, lblMpStatus, 21, 581, 455, 38);
-        Put(this, banner, 482, 581, 498, 38);
+        Put(this, banner, 21, 581, 959, 38);
         banner.ForeColor = Color.Firebrick;
         BuildSkills(skills);
         btnStart.Text = "開始";
@@ -152,7 +152,7 @@ public partial class Form1
         pause.Enabled = false;
         moveSeconds.ValueChanged += (_, _) => _moveRemaining = (int)moveSeconds.Value * 1000L;
         pulse.Tick += (_, _) => RefreshDashboard();
-        FormClosed += (_, _) => { pulse.Dispose(); _set3CountdownTimer.Dispose(); _warning?.Close(); };
+        FormClosed += (_, _) => { pulse.Dispose(); _set3CountdownTimer.Dispose(); _statusOverlay?.Close(); };
         ResumeLayout(false);
         float scale = DeviceDpi / 96f;
         grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
@@ -189,10 +189,24 @@ public partial class Form1
             2 => "01    F → 空白 → D → C → X → 等待與移動\n02    左移 → 空白 → D → F → C → X\n03    依排程右移、按 9 並重複循環",
             _ => "01    F5 施放    A → F → X → C\n02    倒數結束後提醒，未操作將自動補放"
         };
-        summary.Text = $"HP  {(hpEnabled.Checked ? hpBar.Value + "%" : "未啟用")}    /    MP  {(chkMpMonitor.Checked ? "監控中" : "未啟用")}     /     技能  {(monitor.Checked ? "監控中" : "未啟用")}\n{_skillMessage}";
+        string hpText = VitalSummary(true, homeHpBar, homeHpText), mpText = VitalSummary(false, homeMpBar, homeMpText);
+        summary.Text = $"HP  {hpText}    /    MP  {mpText}     /     技能  {(monitor.Checked ? "監控中" : "未啟用")}\n{_skillMessage}";
         tip.Text = (manual.Checked ? $"手動操作時暫停模式與補放，放開按鍵 {resume.Value} ms 後恢復。\n" : "") +
             "HP、MP 監控不受手動接管影響。「停止」結束模式，F11 停止全部。\n按鍵送出不代表遊戲已命中。";
         RefreshAlarm();
-        RefreshMpPopup();
+        RefreshOverlay();
+    }
+
+    // 同步主控制台的 HP / MP 摘要列，回傳給流程摘要使用的同一段文字
+    private string VitalSummary(bool hp, ProgressBar bar, Label text)
+    {
+        bool on = hp ? _hpCts != null : _mpMonitorCts != null;
+        int? current = VitalReading(hp);
+        int threshold = (int)(hp ? hpPercent : numMpThreshold).Value;
+        bar.Value = current ?? 0;
+        string value = !on ? "未啟用" : current is int v ? $"{v}% / {threshold}%" : $"--% / {threshold}%";
+        text.Text = value;
+        text.ForeColor = current < threshold ? Color.Firebrick : ForeColor;
+        return value;
     }
 }

@@ -5,7 +5,6 @@ namespace MapleStory;
 
 public partial class Form1
 {
-    private CountdownOverlayForm? _warning;
     private long _alarmAt;
     private double _previousMp = -1;
     private int _stale;
@@ -24,8 +23,9 @@ public partial class Form1
         _hpMuted = true;
         foreach (DataGridViewRow row in grid.Rows)
             if (row.Tag is Skill s && (s.Failed || s.Missing >= 2)) s.Acknowledged = true;
-        _warning?.Hide();
+        _alertText = null;
         banner.Text = "";
+        RefreshOverlay();
     }
 
     private void RefreshAlarm()
@@ -42,7 +42,9 @@ public partial class Form1
         if (_stale >= 3 && !_muted && potionWarning.Checked) alerts.Add("MP 未回升");
         if (_hpStale && !_hpMuted && hpWarn.Checked) alerts.Add("HP 未回升");
         banner.Text = string.Join("、", alerts);
-        if (alerts.Count == 0) { _warning?.Hide(); _alarmAt = 0; return; }
+        // 警報不再另開視窗，改成合併狀態浮窗的一行（由 RefreshOverlay 依「浮動提醒」決定是否顯示）
+        _alertText = alerts.Count == 0 ? null : alerts.Count == 1 ? alerts[0] : $"{alerts[0]}（另有 {alerts.Count - 1} 項）";
+        if (alerts.Count == 0) { _alarmAt = 0; return; }
         if (sound.Checked && Now >= _alarmAt)
         {
             _alarmAt = Now + 10000;
@@ -52,24 +54,16 @@ public partial class Form1
                 catch (Exception) { System.Media.SystemSounds.Exclamation.Play(); }
             });
         }
-        if (!floating.Checked) { _warning?.Hide(); return; }
-        if (_warning == null)
-        {
-            _warning = new CountdownOverlayForm { Size = new Size(360, 55), StartPosition = FormStartPosition.Manual };
-            var desktop = Screen.FromControl(this).WorkingArea;
-            _warning.Location = new Point(desktop.Left + 20, desktop.Bottom - 80);
-            _warning.SetHighlighted(true);
-        }
-        _warning.SetText(alerts[0]);
-        if (!_warning.Visible) _warning.Show();
     }
 
     private sealed record IconSetting(string Name, string Key, bool Auto, int Seconds, byte[] Image);
     private sealed record Preferences(string Target, int Mode, int Order, string Potion,
         Dictionary<string, decimal> Numbers, Dictionary<string, bool> Checks,
         Rectangle Strip, Size Client, Rectangle MpRect, Size MpSize, float Hue, float Saturation, List<IconSetting> Icons,
-        Bar? Hp = null, string? HpKey = null, Point? MpPosition = null, Point? HpPosition = null,
-        bool LockMp = false, bool LockHp = false);
+        Bar? Hp = null, string? HpKey = null,
+        // 舊版 HP / MP 各自一個浮窗的位置與鎖定，只用於讀取舊設定檔，新版改存 Overlay*
+        Point? MpPosition = null, Point? HpPosition = null, bool LockMp = false, bool LockHp = false,
+        Point? OverlayPosition = null, bool? LockOverlay = null);
     private static readonly string SettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MapleStoryHelper", "settings.json");
 
@@ -83,7 +77,7 @@ public partial class Form1
     {
         ["manual"] = manual, ["move"] = move, ["sound"] = sound, ["floating"] = floating, ["potionWarning"] = potionWarning,
         ["showMp"] = showMp, ["startMp"] = startMp, ["startSkills"] = startSkills,
-        ["showHp"] = showHp, ["startHp"] = startHp, ["hpWarn"] = hpWarn
+        ["showHp"] = showHp, ["startHp"] = startHp, ["hpWarn"] = hpWarn, ["showSet3"] = chkOverlay
     };
 
     private bool SaveSettings(string? path = null, bool automatic = false)
@@ -105,7 +99,8 @@ public partial class Form1
                 Numbers.ToDictionary(p => p.Key, p => p.Value.Value), Checks.ToDictionary(p => p.Key, p => p.Value.Checked),
                 _strip, _client, _mpBarCalibrated ? _mpBarRelativeRect : Rectangle.Empty,
                 _mpCalibratedClientSize, _mpRefHue, _mpRefSaturation, icons,
-                _hp, hpKey.SelectedItem as string, _mpPosition, _hpPosition, _lockMp, _lockHp);
+                _hp, hpKey.SelectedItem as string,
+                OverlayPosition: _overlayPosition, LockOverlay: _overlayLocked);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(temporary, JsonSerializer.Serialize(settings));
@@ -160,13 +155,12 @@ public partial class Form1
             _hp = data.Hp;
             hpKey.SelectedItem = data.HpKey;
             hpStatus.Text = _hp == null ? "HP 尚未校準" : "已載入 HP 校準";
-            _hpPopup?.Close();
-            _mpPopup?.Close();
-            _hpPopup = _mpPopup = null;
-            _mpPosition = data.MpPosition;
-            _hpPosition = data.HpPosition;
-            _lockMp = data.LockMp;
-            _lockHp = data.LockHp;
+            // 關掉現有浮窗，下次顯示時才會套用載入的位置
+            _statusOverlay?.Close();
+            _statusOverlay = null;
+            // 舊設定檔沒有 Overlay*，沿用原本 MP（其次 HP）浮窗的位置與鎖定狀態
+            _overlayPosition = data.OverlayPosition ?? data.MpPosition ?? data.HpPosition;
+            _overlayLocked = data.LockOverlay ?? (data.MpPosition != null ? data.LockMp : data.LockHp);
             txtWindowTitle.Text = data.Target;
             cmbTemplate.SelectedIndex = Math.Clamp(data.Mode, 0, 2);
             direction.SelectedIndex = Math.Clamp(data.Order, 0, 1);
