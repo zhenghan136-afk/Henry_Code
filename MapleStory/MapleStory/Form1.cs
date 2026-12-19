@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -70,7 +70,10 @@ namespace MapleStory
         const int CAST_HOTKEY_ID = 7778;
         const uint VK_F5 = 0x74;
 
-        private CancellationTokenSource _cts;
+        private CancellationTokenSource? _cts;
+        private bool _closing;
+        // 確保一次完整的按鍵 down/up 不會被另一個背景工作插隊（詳見 SendKeyHardwareAsync）
+        private readonly SemaphoreSlim _sendKeyLock = new SemaphoreSlim(1, 1);
         private int currentTemplate = 1;
         private string _targetWindowKeyword = "MapleStory";
         private bool _lastFocusState = true;
@@ -91,9 +94,13 @@ namespace MapleStory
 
         private Rectangle _mpBarRelativeRect; // 相對於遊戲視窗「客戶區」左上角的座標
         private bool _mpBarCalibrated = false;
-        private CancellationTokenSource _mpMonitorCts;
-        private int _mpThresholdPercent = 30;
-        private ushort _mpPotionKey = 0x22;
+        // 校準當下的客戶區尺寸。血條位置存的是絕對像素偏移、沒有按比例縮放，
+        // 所以遊戲視窗一改大小或換解析度，存下來的座標就失效了。
+        // 記著尺寸是為了在量測前比對，不一致就停手，而不是照著錯誤的數值亂按藥水。
+        private Size _mpCalibratedClientSize = Size.Empty;
+        private CancellationTokenSource? _mpMonitorCts;
+
+
         // Set 3 的提醒倒數：按下 F5 起算 4 分鐘，時間到會發出提示音，
         // 提示音最多響 20 秒，期間沒有手動重新施放就自動補放一次。
         private const int SET3_COUNTDOWN_SECONDS = 4 * 60;
@@ -102,20 +109,23 @@ namespace MapleStory
         private int _set3RemainingSeconds;
         private int _set3AlertSecondsLeft;
         private bool _set3AutoMode; // 曾經自動補放過，倒數字維持紅色直到手動按 F5
-        private CountdownOverlayForm? _overlay;
+        // Set 3 的施放有自己的取消來源：它不走 Start/Stop 的 _cts，
+        // 少了這個就沒有任何辦法中止卡在「等待遊戲視窗回到前景」的施放。
+        private CancellationTokenSource? _set3Cts;
 
         // 校準時學到的血條填滿色（以色相 + 飽和度表示，對亮度漸層與分隔線免疫）
         private float _mpRefHue = 0f;
         private float _mpRefSaturation = 0f;
-        private bool _mpColorsLearned = false;
+
 
         public Form1()
         {
             InitializeComponent();
+            BuildDashboard();
             _set3CountdownTimer.Tick += Set3CountdownTimer_Tick;
         }
 
-        private void Form1_Load(object sender, EventArgs e)
+        private void Form1_Load(object? sender, EventArgs e)
         {
             // 註冊 F11 為緊急停止鍵
             bool success = RegisterHotKey(this.Handle, STOP_HOTKEY_ID, 0, VK_F11);
@@ -140,6 +150,12 @@ namespace MapleStory
                 cmbMpPotionKey.Items.Add(key);
             }
             cmbMpPotionKey.SelectedItem = "Page Down";
+            RestoreSettings();
+            WatchSettings();
+            Listen();
+            StartSelectedMonitors();
+            RefreshDashboard();
+            pulse.Start();
 
             SetStatus("待機中");
         }
@@ -150,11 +166,12 @@ namespace MapleStory
 
             // Set 3 是手動一次性施放技能組合，不走 Start/Stop 那種持續迴圈，
             // 選到 Set 3 時額外顯示「施放技能」鍵，Start/Stop 一律保留不隱藏。
+            // 攻擊間隔只有 Set 1 的平砍迴圈會用到，其他模式顯示出來只會造成誤會
+            UpdateAttackControls();
+
             bool isSet3 = currentTemplate == 3;
             btnCastSet3.Visible = isSet3;
             lblSet3Countdown.Visible = isSet3;
-            chkOverlay.Visible = isSet3;
-            btnMoveOverlay.Visible = isSet3 && chkOverlay.Checked;
         }
 
         // 同步更新狀態列文字與標題列，這樣即使視窗被切到背景／縮到工作列，
@@ -167,9 +184,9 @@ namespace MapleStory
 
         // 只有目前「前景視窗」的標題包含指定關鍵字時才視為遊戲畫面，
         // 避免使用者切到瀏覽器、聊天室等其他視窗時誤觸按鍵。
-        private bool IsGameWindowActive()
+        private bool IsGameWindowActive(out IntPtr hWnd)
         {
-            IntPtr hWnd = GetForegroundWindow();
+            hWnd = GetForegroundWindow();
             if (hWnd == IntPtr.Zero) return false;
 
             // 本工具的標題「MapleStory 控制器」也含關鍵字，必須排除，
@@ -181,26 +198,37 @@ namespace MapleStory
             return sb.ToString().IndexOf(_targetWindowKeyword, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        // 這個方法會從背景執行緒呼叫，所以狀態列文字要透過 BeginInvoke 轉回 UI 執行緒更新，
-        // 並且只在「有無聚焦」狀態真的改變時才更新，避免每次送按鍵都觸發一次 UI 呼叫。
         private void UpdateFocusStatus(bool isActive)
         {
             if (isActive == _lastFocusState) return;
             _lastFocusState = isActive;
+            SetStatus(isActive ? $"執行中 - Set {currentTemplate}" : "已暫停（遊戲視窗非使用中）");
+        }
 
-            string text = isActive ? $"執行中 - Set {currentTemplate}" : "已暫停（遊戲視窗非使用中）";
-            if (IsHandleCreated)
-            {
-                BeginInvoke(new Action(() => SetStatus(text)));
-            }
+        private bool HasActiveWork => _cts != null || _set3Cts != null || _hpCts != null || _mpMonitorCts != null || _skillCts != null || _selecting;
+
+        private void FinishCloseIfIdle()
+        {
+            if (_closing && !HasActiveWork) BeginInvoke(new Action(Close));
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            _cts?.Cancel();
-            _mpMonitorCts?.Cancel();
-            _set3CountdownTimer.Stop();
-            _overlay?.Close(); // 浮動視窗不屬於主視窗，不主動關閉的話程式不會真正結束
+            // 保留 UI 訊息迴圈，讓取消後的 finally 能完成放鍵及清理。
+            _closing = true;
+            zakum.Checked = false;
+            Enabled = false;
+            ExecuteEmergencyStop();
+            if (HasActiveWork)
+            {
+                e.Cancel = true;
+                return;
+            }
+            pulse.Stop();
+            _saveTimer.Stop();
+            if (!_loadFailed) SaveSettings();
+            _statusOverlay?.Close(); // 浮動視窗不屬於主視窗，不主動關閉的話程式不會真正結束
+            _zakumForm?.Close();
             UnregisterHotKey(this.Handle, STOP_HOTKEY_ID);
             UnregisterHotKey(this.Handle, CAST_HOTKEY_ID);
             base.OnFormClosing(e);
@@ -208,12 +236,16 @@ namespace MapleStory
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == 0xFF && !_closing) ReadDevice(m.LParam);
             if (m.Msg == WM_HOTKEY)
             {
                 int hotkeyId = m.WParam.ToInt32();
+                if (hotkeyId == ZakumHotkeyId && _registeredZakumKey != Keys.None &&
+                    (Keys)((m.LParam.ToInt64() >> 16) & 0xffff) == _registeredZakumKey)
+                    _zakumForm?.Restart();
                 if (hotkeyId == STOP_HOTKEY_ID)
                 {
-                    ExecuteStop();
+                    ExecuteEmergencyStop();
                 }
                 else if (hotkeyId == CAST_HOTKEY_ID)
                 {
@@ -235,20 +267,9 @@ namespace MapleStory
         };
 
         // --- 非同步硬體級模擬 ---
-        private async Task SendKeyHardwareAsync(ushort vkCode, CancellationToken token)
+        private async Task<bool> SendKeyHardwareAsync(ushort vkCode, CancellationToken token, IntPtr mpWindow = default, int hold = 25, Func<bool>? skillValid = null, IntPtr movementTarget = default, Func<bool>? supplyValid = null)
         {
-            bool isActive = IsGameWindowActive();
-            UpdateFocusStatus(isActive);
-
-            // 遊戲視窗不在前景時，原地等待（每 200ms 檢查一次）而不是跳過這一步，
-            // 這樣切回遊戲畫面後會直接補送這個按鍵，再接續原本的順序往下走，
-            // 不會打亂 Set 2 這種固定順序排程的施放次序。
-            while (!isActive)
-            {
-                await Task.Delay(200, token);
-                isActive = IsGameWindowActive();
-                UpdateFocusStatus(isActive);
-            }
+            // 模式等待焦點恢復，MP 則丟棄失焦前的讀值，下一輪重新量測。
 
             ushort scanCode = (ushort)MapVirtualKey(vkCode, 0);
             uint extraFlag = IsExtendedKey(vkCode) ? KEYEVENTF_EXTENDEDKEY : 0;
@@ -260,23 +281,60 @@ namespace MapleStory
             INPUT inputUp = new INPUT();
             inputUp.type = INPUT_KEYBOARD;
             inputUp.ki = new KEYBDINPUT { wVk = 0, wScan = scanCode, dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP | extraFlag, time = 0, dwExtraInfo = IntPtr.Zero };
-
-            uint sentDown = SendInput(1, new INPUT[] { inputDown }, Marshal.SizeOf(typeof(INPUT)));
-            await Task.Delay(25, token);
-            uint sentUp = SendInput(1, new INPUT[] { inputUp }, Marshal.SizeOf(typeof(INPUT)));
-
-            // SendInput 回傳 0 代表被拒絕，最常見的原因是目標視窗權限比本程式高（UIPI）：
-            // MapleStory 以管理員身分執行時，非管理員的本程式送出的輸入會被系統擋掉。
-            if (sentDown == 0 || sentUp == 0)
+            int size = Marshal.SizeOf<INPUT>();
+            while (true)
             {
-                Debug.WriteLine($"SendInput 失敗（vk=0x{vkCode:X2}），可能被UAC/其他更高權限的視窗攔截。");
+                await _sendKeyLock.WaitAsync(token);
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    bool active = IsGameWindowActive(out IntPtr foreground);
+                    if (mpWindow == IntPtr.Zero) UpdateFocusStatus(active);
+                    else if (!active || foreground != mpWindow || _selecting) return false;
+                    if (movementTarget != IntPtr.Zero && (!active || foreground != movementTarget ||
+                        _selecting || Blocked || !move.Checked || _set3Cts != null)) return false;
+
+                    if (supplyValid != null && !supplyValid()) return false;
+                    if (skillValid != null && (Manual || _paused || !skillValid())) return false;
+                    if (!_selecting && active && (mpWindow != IntPtr.Zero || (!Blocked && (_set3Cts == null || token == _set3Cts.Token))))
+                    {
+                        if (skillValid != null || vkCode == 0x41) ReleaseAttack();
+                        if (mpWindow == IntPtr.Zero)
+                            _lastAction = $"送出  {((Keys)vkCode)}   ·   {hold} ms";
+                        if (SendInput(1, new[] { inputDown }, size) != 1)
+                            throw new InvalidOperationException($"無法按下按鍵 0x{vkCode:X2}，請確認視窗權限。");
+                        try
+                        {
+                            if ((hold <= 25 || skillValid != null) && movementTarget == IntPtr.Zero) await Task.Delay(hold, token);
+                            else
+                            {
+                                long end = Now + hold;
+                                while (Now < end && !Blocked && GetForegroundWindow() == foreground &&
+                                    (movementTarget == IntPtr.Zero || !_selecting))
+                                    await Task.Delay((int)Math.Clamp(end - Now, 1, 20), token);
+                                if (movementTarget != IntPtr.Zero && Now < end) return false;
+                            }
+                        }
+                        finally
+                        {
+                            if (SendInput(1, new[] { inputUp }, size) != 1)
+                                throw new InvalidOperationException($"無法放開按鍵 0x{vkCode:X2}，請手動放開並確認視窗權限。");
+                        }
+                        return true;
+                    }
+                }
+                finally
+                {
+                    _sendKeyLock.Release();
+                }
+                await Task.Delay(_lastFocusState ? 35 : 200, token);
             }
         }
 
         // --- 開始按鈕事件 ---
         private async void btnStart_Click(object sender, EventArgs e)
         {
-            if (_cts != null) return;
+            if (_closing || _cts != null || _set3Cts != null) return;
 
             if (currentTemplate == 3)
             {
@@ -284,12 +342,18 @@ namespace MapleStory
                 return;
             }
 
+            _started = Now;
+            _cycles = 0;
+            _lastAction = "準備中";
+            _moveRemaining = (long)moveSeconds.Value * 1000;
+            _paused = false;
             _cts = new CancellationTokenSource();
             btnStart.Enabled = false;
             btnStop.Enabled = true;
             cmbTemplate.Enabled = false;
             txtWindowTitle.Enabled = false;
-            _targetWindowKeyword = string.IsNullOrWhiteSpace(txtWindowTitle.Text) ? "MapleStory" : txtWindowTitle.Text.Trim();
+            UpdateAttackControls();
+            RefreshWindowKeyword();
             _lastFocusState = true;
             SetStatus($"準備中，3 秒後開始 Set {currentTemplate}，請切換到遊戲視窗");
 
@@ -299,19 +363,19 @@ namespace MapleStory
                 await Task.Delay(3000, _cts.Token);
                 SetStatus($"執行中 - Set {currentTemplate}");
 
+                // 排程只做短暫操作與非同步等待，留在 UI 執行緒存取視窗。
                 if (currentTemplate == 1)
-                {
-                    // 【關鍵修正點】：改用 Task.Run 封裝，強迫巨集在「背景執行緒」全速運轉
-                    // 這樣主介面的視窗（UI執行緒）才會 100% 空閒，F11 隨時按隨時有用！
-                    await Task.Run(async () => await RunTemplate1Async(_cts.Token));
-                }
+                    await RunTemplate1Async(_cts.Token);
                 else if (currentTemplate == 2)
-                {
-                    // 模板二同樣丟到背景執行
-                    await Task.Run(async () => await RunTemplate2Async(_cts.Token));
-                }
+                    await RunTemplate2Async(_cts.Token);
             }
-            catch (TaskCanceledException) { }
+            catch (OperationCanceledException) { } // 使用者按 Stop／F11，正常流程
+            catch (Exception ex)
+            {
+                // btnStart_Click 是 async void，未攔截的例外會讓整個程式直接終止，
+                // 這裡收斂成訊息框，至少不會把使用者的執行狀態一起帶走。
+                MessageBox.Show($"執行 Set {currentTemplate} 時發生錯誤：\n{ex.Message}");
+            }
             finally
             {
                 _cts?.Dispose();
@@ -319,55 +383,10 @@ namespace MapleStory
                 btnStart.Enabled = true;
                 btnStop.Enabled = false;
                 cmbTemplate.Enabled = true;
-                txtWindowTitle.Enabled = true;
+                txtWindowTitle.Enabled = !HasActiveWork;
+                UpdateAttackControls();
                 SetStatus("待機中");
-            }
-        }
-
-        // ==========================================
-        // 模板一：雙隨機計時器 + 快速連點 A 鍵
-        private async Task RunTemplate1Async(CancellationToken token)
-        {
-            Stopwatch Set1_Timer = new Stopwatch();
-            Stopwatch Set2_Timer = new Stopwatch();
-            Set1_Timer.Start();
-            Set2_Timer.Start();
-            Random rand = new Random();
-
-            int nextSet1Interval = 270000 + rand.Next(-3000, 3001);
-           // int nextSet2Interval = 50000 + rand.Next(-5000, 2001);
-
-            while (!token.IsCancellationRequested)
-            {
-                // 1. Set 1 觸發 (F鍵 = 0x46)
-                if (Set1_Timer.ElapsedMilliseconds >= nextSet1Interval)
-                {
-                    int randomSet1Delay = rand.Next(150, 501);
-                    await Task.Delay(randomSet1Delay, token);
-
-                    await SendKeyHardwareAsync(0x46, token);
-
-                    Set1_Timer.Restart();
-                    nextSet1Interval = 270000 + rand.Next(-3000, 3001);
-                }
-                /*
-                // 2. Set 2 觸發 (空白鍵 = 0x20)
-                if (Set2_Timer.ElapsedMilliseconds >= nextSet2Interval)
-                {
-                    int randomSet2Delay = rand.Next(150, 301);
-                    await Task.Delay(randomSet2Delay, token);
-
-                    await SendKeyHardwareAsync(0x20, token);
-
-                    Set2_Timer.Restart();
-                    nextSet2Interval = 50000 + rand.Next(-5000, 2001);
-                }*/
-
-                // 3. 一般平砍連點 A 鍵 (0x41)
-                await SendKeyHardwareAsync(0x41, token);
-
-                int randomAttackDelay = rand.Next(35, 66);
-                await Task.Delay(randomAttackDelay, token);
+                FinishCloseIfIdle();
             }
         }
 
@@ -376,30 +395,35 @@ namespace MapleStory
         private async Task RunTemplate2Async(CancellationToken token)
         {
             Random rand = new Random();
+
+            // 【必須宣告在迴圈外】原本放在迴圈內，每輪都被重設為 0，遞增後永遠是 1，
+            // 導致下面 move_count >= 3 的左右走位區塊從來沒有執行過。
+            int move_count = 0;
+
             while (!token.IsCancellationRequested)
             {
-                int move_count = 0;
+                _cycles++;
                 // ===  按 F 鍵 (F = 0x46) ===
                 await SendKeyHardwareAsync(0x46, token);
-                await Task.Delay(rand.Next(3001, 4000), token);
+                await ModeDelay(rand.Next(3001, 4000), token);
 
                 // === 按下空白鍵 (空白 = 0x20) ===
                 await SendKeyHardwareAsync(0x20, token);
                 // 原固定 5000ms 調整為：4.7秒 ~ 5.3秒 隨機冷卻發呆
-                await Task.Delay(rand.Next(4700, 5301), token);
+                await ModeDelay(rand.Next(4700, 5301), token);
 
                 // === 按下 D 鍵 (D = 0x44) ===
                 await SendKeyHardwareAsync(0x44, token);
                 // 原固定 1000ms 調整為：0.9秒 ~ 1.2秒 隨機硬直
-                await Task.Delay(rand.Next(3500, 4500), token);
+                await ModeDelay(rand.Next(3500, 4500), token);
 
                 // === 按 C 鍵 (C = 0x43) ===
                 await SendKeyHardwareAsync(0x43, token);
-                await Task.Delay(rand.Next(3500, 4500), token);
+                await ModeDelay(rand.Next(3500, 4500), token);
 
                 // === 按 X 鍵 (X = 0x58) ===
                 await SendKeyHardwareAsync(0x58, token);
-                await Task.Delay(rand.Next(3500, 4500), token);
+                await ModeDelay(rand.Next(3500, 4500), token);
 
 
                 move_count++;
@@ -407,52 +431,52 @@ namespace MapleStory
                 {
                     // 往右兩下 (左箭頭 = 0x25)
                     await SendKeyHardwareAsync(0x25, token);
-                    await Task.Delay(Random.Shared.Next(100, 180), token);
+                    await ModeDelay(Random.Shared.Next(100, 180), token);
                     await SendKeyHardwareAsync(0x25, token);
-                    await Task.Delay(Random.Shared.Next(100, 180), token);
+                    await ModeDelay(Random.Shared.Next(100, 180), token);
 
-                    await Task.Delay(rand.Next(1500, 2101), token);
+                    await ModeDelay(rand.Next(1500, 2101), token);
 
                     // 往右兩下 (右箭頭 = 0x27)
                     await SendKeyHardwareAsync(0x27, token);
-                    await Task.Delay(Random.Shared.Next(100, 180), token);
+                    await ModeDelay(Random.Shared.Next(100, 180), token);
                     await SendKeyHardwareAsync(0x27, token);
-                    await Task.Delay(Random.Shared.Next(100, 180), token);
+                    await ModeDelay(Random.Shared.Next(100, 180), token);
 
                     move_count = 0;
                 }
                 int randomLongDelay = 150000 + rand.Next(-4000, 1001);
-                await Task.Delay(randomLongDelay, token);
+                await ModeDelay(randomLongDelay, token);
 
                 /*
                 await SendKeyHardwareAsync(0x25, token);
-                await Task.Delay(rand.Next(80, 151), token); // 隨機雙擊間隔 80ms ~ 150ms (更像人類手速)
+                await ModeDelay(rand.Next(80, 151), token); // 隨機雙擊間隔 80ms ~ 150ms (更像人類手速)
                 await SendKeyHardwareAsync(0x25, token);
 
                 // 原固定 3000ms 調整為：2.7秒 ~ 3.3秒 隨機走位停頓
-                await Task.Delay(rand.Next(2700, 3301), token);
+                await ModeDelay(rand.Next(2700, 3301), token);
 
                 // === 按下空白鍵 (空白 = 0x20) ===
                 await SendKeyHardwareAsync(0x20, token);
                 // 原固定 5000ms 調整為：4.7秒 ~ 5.3秒 隨機冷卻發呆
-                await Task.Delay(rand.Next(4700, 5301), token);
+                await ModeDelay(rand.Next(4700, 5301), token);
 
                 // === 按下 D 鍵 (D = 0x44) ===
                 await SendKeyHardwareAsync(0x44, token);
                 // 原固定 1000ms 調整為：0.9秒 ~ 1.2秒 隨機硬直
-                await Task.Delay(rand.Next(1500, 3001), token);
+                await ModeDelay(rand.Next(1500, 3001), token);
 
                 // ===  按 F 鍵 (F = 0x46) ===
                 await SendKeyHardwareAsync(0x46, token);
-                await Task.Delay(rand.Next(1500, 3001), token);
+                await ModeDelay(rand.Next(1500, 3001), token);
 
                 // === 按 C 鍵 (C = 0x43) ===
                 await SendKeyHardwareAsync(0x43, token);
-                await Task.Delay(rand.Next(2001, 3001), token);
+                await ModeDelay(rand.Next(2001, 3001), token);
 
                 // === 按 X 鍵 (X = 0x58) ===
                 await SendKeyHardwareAsync(0x58, token);
-                await Task.Delay(rand.Next(2000, 3001), token);
+                await ModeDelay(rand.Next(2000, 3001), token);
 
 
                 move_count++;
@@ -462,18 +486,18 @@ namespace MapleStory
                     {
                         // 往右兩下 (右箭頭 = 0x27)
                         await SendKeyHardwareAsync(0x27, token);
-                        await Task.Delay(rand.Next(80, 151), token); // 隨機雙擊間隔
+                        await ModeDelay(rand.Next(80, 151), token); // 隨機雙擊間隔
                         await SendKeyHardwareAsync(0x27, token);
 
                         // 原固定 500ms 調整為：0.45秒 ~ 0.6秒 每步微調
-                        await Task.Delay(rand.Next(450, 601), token);
+                        await ModeDelay(rand.Next(450, 601), token);
                     }
                     await SendKeyHardwareAsync(0x39, token);
-                    await Task.Delay(rand.Next(900, 1201), token);
+                    await ModeDelay(rand.Next(900, 1201), token);
                     move_count = 0;
                 }
                 int randomLongDelay = 250000 + rand.Next(-4000, 4001);
-                await Task.Delay(randomLongDelay, token);
+                await ModeDelay(randomLongDelay, token);
                 */
             }
         }
@@ -483,14 +507,46 @@ namespace MapleStory
             ExecuteStop();
         }
 
+        private void ExecuteEmergencyStop()
+        {
+            ExecuteStop();
+            StopSkills();
+            chkMpMonitor.Checked = false;
+            hpEnabled.Checked = false;
+            ClearAlarm();
+        }
+
+        // Stop 停止模式及自動施放，保留獨立的 MP 監控。
         private void ExecuteStop()
         {
-            if (_cts == null) return;
+            _paused = false;
+            if (_cts != null)
+            {
+                // 立刻鎖住 Stop 鍵並更新狀態，避免使用者在停止過程中重複按 F11／Stop
+                btnStop.Enabled = false;
+                SetStatus("停止中...");
+                _cts.Cancel();
+            }
 
-            // 立刻鎖住 Stop 鍵並更新狀態，避免使用者在停止過程中重複按 F11／Stop
-            btnStop.Enabled = false;
-            SetStatus("停止中...");
-            _cts.Cancel();
+            _set3Cts?.Cancel();
+
+            if (_set3CountdownTimer.Enabled)
+            {
+                StopSet3Countdown();
+            }
+        }
+
+        private void StopSet3Countdown()
+        {
+            _set3CountdownTimer.Stop();
+            _set3AlertSecondsLeft = 0;
+            _set3AutoMode = false;
+
+            lblSet3Countdown.Text = "倒數：已停止";
+            lblSet3Countdown.ForeColor = SystemColors.ControlText;
+            _set3OverlayText = "倒數：已停止";
+            _set3OverlayHighlight = false;
+            RefreshOverlay();
         }
 
         // ==========================================
@@ -509,12 +565,23 @@ namespace MapleStory
 
         private async Task CastSet3Async(bool isAuto)
         {
-            if (!btnCastSet3.Enabled) return; // 正在施放中，避免重複觸發
-
+            if (_closing || _set3Cts?.IsCancellationRequested == true) return;
+            if (_cts == null && _set3Cts == null) { _started = Now; _paused = false; _cycles = 0; _lastFocusState = true; }
             // 倒數從「按下 F5 的當下」起算，所以在技能序列開始前就先重新計時。
             // 手動施放會把自動模式解除（字轉回黑色），自動補放則維持紅字提醒。
             _set3AutoMode = isAuto;
             StartSet3Countdown();
+
+            // 已經有一輪施放在進行中就不重疊觸發。
+            // 注意這個 return 必須放在 StartSet3Countdown() 之後：自動補放是由計時器
+            // 停掉自己之後才呼叫進來的，若在這裡直接返回而沒重啟倒數，計時器就再也不會
+            // 被啟動，倒數與提醒會永久停擺。
+            if (_set3Cts != null) return;
+
+            RefreshWindowKeyword();
+            _lastFocusState = true;
+            _set3Cts = new CancellationTokenSource();
+            CancellationToken token = _set3Cts.Token;
 
             btnCastSet3.Enabled = false;
             cmbTemplate.Enabled = false;
@@ -523,20 +590,36 @@ namespace MapleStory
 
             try
             {
-                await SendKeyHardwareAsync(0x41, CancellationToken.None); // A
-                await Task.Delay(Random.Shared.Next(1000, 3001));
-                await SendKeyHardwareAsync(0x46, CancellationToken.None); // F
-                await Task.Delay(Random.Shared.Next(1000, 3001));
-                await SendKeyHardwareAsync(0x58, CancellationToken.None); // X
-                await Task.Delay(Random.Shared.Next(1000, 3001));
-                await SendKeyHardwareAsync(0x43, CancellationToken.None); // C
+                // 傳入真正的 token（原本是 CancellationToken.None）：SendKeyHardwareAsync 在
+                // 遊戲視窗不在前景時會原地等待，沒有 token 就無法中止，整個介面會一直鎖著。
+                await SendKeyHardwareAsync(0x41, token); // A
+                await ModeDelay(Random.Shared.Next(1000, 3001), token);
+                await SendKeyHardwareAsync(0x46, token); // F
+                await ModeDelay(Random.Shared.Next(1000, 3001), token);
+                await SendKeyHardwareAsync(0x58, token); // X
+                await ModeDelay(Random.Shared.Next(1000, 3001), token);
+                await SendKeyHardwareAsync(0x43, token); // C
+            }
+            catch (OperationCanceledException)
+            {
+                // 使用者按了 F11／Stop 中止施放，屬正常流程
+            }
+            catch (Exception ex)
+            {
+                // 這個方法會被 async void（按鈕、F5 熱鍵）與計時器的 fire-and-forget 呼叫，
+                // 例外逸出就是程式終止或被靜默吞掉，兩種都不好，統一在這裡收斂。
+                StopSet3Countdown();
+                MessageBox.Show($"Set 3 施放時發生錯誤：\n{ex.Message}");
             }
             finally
             {
+                _set3Cts.Dispose();
+                _set3Cts = null;
                 btnCastSet3.Enabled = true;
-                cmbTemplate.Enabled = true;
-                txtWindowTitle.Enabled = true;
-                SetStatus("待機中");
+                cmbTemplate.Enabled = _cts == null;
+                txtWindowTitle.Enabled = !HasActiveWork;
+                SetStatus(_cts == null ? "待機中" : $"執行中 - Set {currentTemplate}");
+                FinishCloseIfIdle();
             }
         }
 
@@ -563,7 +646,8 @@ namespace MapleStory
                     return;
                 }
 
-                _set3CountdownTimer.Stop();
+                // 不在這裡 Stop()：CastSet3Async 一進去就會 StartSet3Countdown() 重設計時器，
+                // 由它統一負責，避免「停掉計時器後又被提早 return」而導致倒數永久停擺。
                 _ = CastSet3Async(isAuto: true); // 內部會重新啟動倒數並維持紅字
                 return;
             }
@@ -594,63 +678,13 @@ namespace MapleStory
 
             lblSet3Countdown.Text = text;
             lblSet3Countdown.ForeColor = highlight ? Color.Red : SystemColors.ControlText;
-            _overlay?.SetText(text);
-            _overlay?.SetHighlighted(highlight);
+            _set3OverlayText = text;
+            _set3OverlayHighlight = highlight;
+            RefreshOverlay();
         }
 
-        private void chkOverlay_CheckedChanged(object sender, EventArgs e)
-        {
-            btnMoveOverlay.Visible = chkOverlay.Checked;
-
-            if (chkOverlay.Checked)
-            {
-                if (_overlay == null || _overlay.IsDisposed)
-                {
-                    _overlay = new CountdownOverlayForm();
-                    _overlay.Location = GetDefaultOverlayLocation();
-                }
-                _overlay.Show();
-                if (_set3CountdownTimer.Enabled)
-                {
-                    UpdateSet3CountdownLabel();
-                }
-                else
-                {
-                    _overlay.SetText("倒數：未開始");
-                    _overlay.SetHighlighted(false);
-                }
-            }
-            else
-            {
-                _overlay?.Hide();
-            }
-        }
-
-        // 預設擺在遊戲視窗客戶區的右上角附近；找不到遊戲視窗就擺在主螢幕右上角
-        private Point GetDefaultOverlayLocation()
-        {
-            IntPtr gameHwnd = FindGameWindow();
-            if (gameHwnd != IntPtr.Zero)
-            {
-                Rectangle clientRect = GetGameClientScreenRect(gameHwnd);
-                if (clientRect.Width > 0 && clientRect.Height > 0)
-                {
-                    return new Point(clientRect.Right - 220, clientRect.Y + 20);
-                }
-            }
-
-            Rectangle screen = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
-            return new Point(screen.Right - 220, screen.Y + 20);
-        }
-
-        private void btnMoveOverlay_Click(object sender, EventArgs e)
-        {
-            if (_overlay == null || _overlay.IsDisposed) return;
-
-            // 解鎖時關閉點擊穿透才拖得動，拖好後再鎖回去恢復不擋滑鼠
-            _overlay.ClickThrough = !_overlay.ClickThrough;
-            btnMoveOverlay.Text = _overlay.ClickThrough ? "解鎖位置（可拖曳）" : "鎖定位置（完成拖曳）";
-        }
+        // Set 3 倒數已併入合併狀態浮窗，勾選只決定要不要顯示那一行
+        private void chkOverlay_CheckedChanged(object sender, EventArgs e) => RefreshOverlay();
 
         // 每次呼叫響一短聲（由計時器每秒觸發一次）。
         // Console.Beep 是同步阻塞的，丟到背景執行緒才不會卡住整個介面。
@@ -674,6 +708,12 @@ namespace MapleStory
 
         // 用標題關鍵字找遊戲視窗，不管它目前是不是前景視窗
         // （校準當下使用者點的是本工具的按鈕，前景視窗會是本工具自己，不是遊戲）
+        private void RefreshWindowKeyword()
+        {
+            _targetWindowKeyword = string.IsNullOrWhiteSpace(txtWindowTitle.Text)
+                ? "MapleStory" : txtWindowTitle.Text.Trim();
+        }
+
         private IntPtr FindGameWindow()
         {
             IntPtr found = IntPtr.Zero;
@@ -684,7 +724,8 @@ namespace MapleStory
                 // 【重要】排除本工具自己的視窗：標題「MapleStory 控制器」同樣包含關鍵字，
                 // 若不排除，校準時會把縮到最小的自己當成遊戲視窗，取到 0x0 的客戶區而崩潰。
                 if (hWnd == this.Handle) return true;
-                if (_overlay != null && !_overlay.IsDisposed && hWnd == _overlay.Handle) return true;
+                if (_statusOverlay != null && !_statusOverlay.IsDisposed && hWnd == _statusOverlay.Handle) return true;
+                if (_zakumForm != null && !_zakumForm.IsDisposed && hWnd == _zakumForm.Handle) return true;
 
                 // 最小化的視窗客戶區是 0x0，一樣不能拿來當擷取目標
                 if (IsIconic(hWnd)) return true;
@@ -712,318 +753,7 @@ namespace MapleStory
             return new Rectangle(topLeft.X, topLeft.Y, rect.Right - rect.Left, rect.Bottom - rect.Top);
         }
 
-        private async void btnCalibrateMp_Click(object sender, EventArgs e)
-        {
-            IntPtr gameHwnd = FindGameWindow();
-            if (gameHwnd == IntPtr.Zero)
-            {
-                MessageBox.Show($"找不到標題包含「{_targetWindowKeyword}」的視窗，請確認遊戲已開啟。");
-                return;
-            }
-
-            MessageBox.Show("【重要】請先把 MP 補到全滿，再進行校準。\n\n"
-                          + "接著框選「MP 藍色橫條」，大概框到就好：\n"
-                          + "程式會自動找出藍色範圍當作 100% 的基準，\n"
-                          + "多框到數字、邊框、背景都會自動忽略。");
-
-            // 先縮小工具視窗，避免半透明覆蓋層上還疊著自己的視窗擋住遊戲畫面
-            this.WindowState = FormWindowState.Minimized;
-
-            Rectangle selected;
-            bool confirmed;
-            using (var selector = new RegionSelectorForm())
-            {
-                confirmed = selector.ShowDialog() == DialogResult.OK;
-                selected = selector.SelectedRectangle;
-            }
-
-            if (!confirmed || selected.Width < 3 || selected.Height < 1)
-            {
-                this.WindowState = FormWindowState.Normal;
-                if (confirmed) MessageBox.Show("選取範圍太小，請重新框選。");
-                return;
-            }
-
-            try
-            {
-                Rectangle clientRect = GetGameClientScreenRect(gameHwnd);
-                if (clientRect.Width <= 0 || clientRect.Height <= 0)
-                {
-                    this.WindowState = FormWindowState.Normal;
-                    MessageBox.Show("取得遊戲視窗範圍失敗，請確認遊戲視窗沒有被最小化。");
-                    return;
-                }
-
-                _mpColorsLearned = false; // 重新校準等於重新學習血條顏色
-                _mpBarCalibrated = false;
-
-                // 【重要】以下的擷取都要趁工具視窗還縮小著的時候做。
-                // 若先還原視窗再擷取，工具視窗可能正好蓋住遊戲的血條，
-                // 抓到的會是工具視窗自己，導致量到錯誤的數值。
-                await Task.Delay(300); // 等覆蓋層消失、遊戲畫面重繪完成
-
-                bool ok = TryCalibrateBar(selected, out Rectangle barRect, out string failReason);
-
-                this.WindowState = FormWindowState.Normal;
-
-                if (!ok)
-                {
-                    lblMpStatus.Text = $"校準失敗：{failReason}";
-                    return;
-                }
-
-                _mpBarRelativeRect = new Rectangle(
-                    barRect.X - clientRect.X,
-                    barRect.Y - clientRect.Y,
-                    barRect.Width,
-                    barRect.Height);
-                _mpBarCalibrated = true;
-
-                lblMpStatus.Text = $"校準成功：偵測到血條 {barRect.Width}x{barRect.Height}px（此刻視為 100%）";
-            }
-            catch (Exception ex)
-            {
-                // 校準流程跑在 async void 上，未攔截的例外會直接讓整個程式崩潰，
-                // 這裡收斂成畫面上的錯誤訊息，方便回報也不會中斷使用。
-                this.WindowState = FormWindowState.Normal;
-                _mpBarCalibrated = false;
-                lblMpStatus.Text = $"校準發生錯誤：{ex.Message}";
-            }
-        }
-
-        private void chkMpMonitor_CheckedChanged(object sender, EventArgs e)
-        {
-            if (chkMpMonitor.Checked)
-            {
-                if (!_mpBarCalibrated)
-                {
-                    MessageBox.Show("請先按「校準 MP 範圍」設定 MP 條位置。");
-                    chkMpMonitor.Checked = false;
-                    return;
-                }
-
-                _mpThresholdPercent = (int)numMpThreshold.Value;
-                _mpPotionKey = PotionKeyMap[(string)cmbMpPotionKey.SelectedItem];
-                numMpThreshold.Enabled = false;
-                cmbMpPotionKey.Enabled = false;
-                btnCalibrateMp.Enabled = false;
-
-                _mpMonitorCts = new CancellationTokenSource();
-                _ = Task.Run(() => MpMonitorLoopAsync(_mpMonitorCts.Token));
-            }
-            else
-            {
-                _mpMonitorCts?.Cancel();
-                _mpMonitorCts = null;
-                numMpThreshold.Enabled = true;
-                cmbMpPotionKey.Enabled = true;
-                btnCalibrateMp.Enabled = true;
-                lblMpStatus.Text = "MP 監控已停止";
-            }
-        }
-
-        private async Task MpMonitorLoopAsync(CancellationToken token)
-        {
-            while (!token.IsCancellationRequested)
-            {
-                try
-                {
-                    // 螢幕擷取抓到的是「目前顯示在螢幕上的畫面」，遊戲沒在前景時抓到的
-                    // 會是別的視窗內容，所以跟送按鍵一樣，只有遊戲在前景時才量測。
-                    if (IsGameWindowActive())
-                    {
-                        IntPtr gameHwnd = FindGameWindow();
-                        if (gameHwnd != IntPtr.Zero)
-                        {
-                            Rectangle clientRect = GetGameClientScreenRect(gameHwnd);
-                            Rectangle mpScreenRect = new Rectangle(
-                                clientRect.X + _mpBarRelativeRect.X,
-                                clientRect.Y + _mpBarRelativeRect.Y,
-                                _mpBarRelativeRect.Width,
-                                _mpBarRelativeRect.Height);
-
-                            MpReading reading = MeasureMp(mpScreenRect);
-                            if (reading.Success)
-                            {
-                                if (IsHandleCreated)
-                                {
-                                    BeginInvoke(new Action(() => lblMpStatus.Text = $"目前 MP {reading.Percent:0}%"));
-                                }
-
-                                if (reading.Percent < _mpThresholdPercent)
-                                {
-                                    await SendKeyHardwareAsync(_mpPotionKey, token);
-                                    await Task.Delay(2000, token); // 喝藥冷卻，避免連續狂按
-                                }
-                            }
-                            else if (IsHandleCreated)
-                            {
-                                // 量不到就不動作，避免依據錯誤數值亂按藥水
-                                BeginInvoke(new Action(() => lblMpStatus.Text = $"量測失敗：{reading.FailReason}"));
-                            }
-                        }
-                    }
-
-                    await Task.Delay(500, token);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-                catch
-                {
-                    // 單次螢幕擷取失敗（例如視窗剛好在切換），略過這輪，下一輪再試
-                }
-            }
-        }
-
-        private sealed class MpReading
-        {
-            public bool Success;
-            public double Percent;
-            public string FailReason = string.Empty;
-        }
-
-        // 判斷一個像素是不是「血條填滿色」。用色相（Hue）比對而不是整個 RGB 距離，
-        // 因為 MapleStory 的血條有一格格的分隔線和亮度漸層——同樣是藍色但深淺不同，
-        // 用 RGB 距離會被判成不同顏色，用色相就能全部視為同一種填滿色。
-        private bool IsFilledPixel(Color c)
-        {
-            float saturation = c.GetSaturation();
-            float brightness = c.GetBrightness();
-            if (saturation < _mpRefSaturation * 0.45f) return false; // 太灰（空槽、白字）
-            if (brightness < 0.12f || brightness > 0.97f) return false; // 太暗或過曝
-
-            float hueDiff = Math.Abs(c.GetHue() - _mpRefHue);
-            if (hueDiff > 180f) hueDiff = 360f - hueDiff; // 色相是環狀的
-            return hueDiff <= 28f;
-        }
-
-        // 量測血條填滿比例：逐「行」統計有多少像素屬於填滿色，
-        // 密度夠高的行才算填滿，再取最右邊那一行的位置當作填滿長度。
-        // 用「最右邊」而不是「連續長度」，所以分隔線造成的斷點完全不影響。
-        private MpReading MeasureMp(Rectangle screenRect)
-        {
-            var reading = new MpReading();
-            if (screenRect.Width <= 8 || screenRect.Height < 1)
-            {
-                reading.FailReason = "血條範圍太小";
-                return reading;
-            }
-            if (!_mpColorsLearned)
-            {
-                reading.FailReason = "尚未校準血條顏色";
-                return reading;
-            }
-
-            using var bmp = new Bitmap(screenRect.Width, screenRect.Height);
-            using (var g = Graphics.FromImage(bmp))
-            {
-                g.CopyFromScreen(screenRect.Location, Point.Empty, screenRect.Size);
-            }
-
-            int minCount = Math.Max(1, screenRect.Height / 3);
-            int rightmostFilled = -1;
-
-            for (int x = 0; x < screenRect.Width; x++)
-            {
-                int count = 0;
-                for (int y = 0; y < screenRect.Height; y++)
-                {
-                    if (IsFilledPixel(bmp.GetPixel(x, y))) count++;
-                }
-                if (count >= minCount) rightmostFilled = x;
-            }
-
-            reading.Percent = (rightmostFilled + 1) * 100.0 / screenRect.Width;
-            reading.Success = true;
-            return reading;
-        }
-
-        // 校準（要求 MP 全滿時執行）：在框選範圍內找出佔比最高的鮮豔色相當作填滿色，
-        // 再取所有符合該色相的像素的外接矩形——因為此刻血條是滿的，
-        // 這個矩形就等於整條血條的完整範圍，不必再猜血條右端在哪裡。
-        private bool TryCalibrateBar(Rectangle frameScreenRect, out Rectangle barScreenRect, out string failReason)
-        {
-            barScreenRect = frameScreenRect;
-            failReason = string.Empty;
-
-            if (frameScreenRect.Width <= 0 || frameScreenRect.Height <= 0)
-            {
-                failReason = "框選範圍無效";
-                return false;
-            }
-
-            using var bmp = new Bitmap(frameScreenRect.Width, frameScreenRect.Height);
-            using (var g = Graphics.FromImage(bmp))
-            {
-                g.CopyFromScreen(frameScreenRect.Location, Point.Empty, frameScreenRect.Size);
-            }
-
-            // 以 10 度為一格統計鮮豔像素的色相分布，最多的那一格就是血條顏色
-            var hueBuckets = new int[36];
-            var hueSums = new double[36];
-            var saturationSums = new double[36];
-
-            for (int y = 0; y < bmp.Height; y++)
-            {
-                for (int x = 0; x < bmp.Width; x++)
-                {
-                    Color c = bmp.GetPixel(x, y);
-                    float s = c.GetSaturation();
-                    float b = c.GetBrightness();
-                    if (s < 0.35f || b < 0.15f || b > 0.95f) continue;
-
-                    int bucket = Math.Min(35, (int)(c.GetHue() / 10f));
-                    hueBuckets[bucket]++;
-                    hueSums[bucket] += c.GetHue();
-                    saturationSums[bucket] += s;
-                }
-            }
-
-            int bestBucket = 0;
-            for (int i = 1; i < hueBuckets.Length; i++)
-            {
-                if (hueBuckets[i] > hueBuckets[bestBucket]) bestBucket = i;
-            }
-
-            if (hueBuckets[bestBucket] < 20)
-            {
-                failReason = "框選範圍內找不到鮮豔的血條顏色，請確認有框到藍色橫條";
-                return false;
-            }
-
-            _mpRefHue = (float)(hueSums[bestBucket] / hueBuckets[bestBucket]);
-            _mpRefSaturation = (float)(saturationSums[bestBucket] / hueBuckets[bestBucket]);
-            _mpColorsLearned = true;
-
-            // 取所有符合該色相的像素外接矩形 = 滿血時的血條範圍
-            int left = int.MaxValue, right = int.MinValue, top = int.MaxValue, bottom = int.MinValue;
-            for (int y = 0; y < bmp.Height; y++)
-            {
-                for (int x = 0; x < bmp.Width; x++)
-                {
-                    if (!IsFilledPixel(bmp.GetPixel(x, y))) continue;
-                    if (x < left) left = x;
-                    if (x > right) right = x;
-                    if (y < top) top = y;
-                    if (y > bottom) bottom = y;
-                }
-            }
-
-            if (right - left + 1 < 8 || bottom - top + 1 < 1)
-            {
-                _mpColorsLearned = false;
-                failReason = "偵測到的血條太小，請重新框選";
-                return false;
-            }
-
-            barScreenRect = new Rectangle(
-                frameScreenRect.X + left,
-                frameScreenRect.Y + top,
-                right - left + 1,
-                bottom - top + 1);
-            return true;
-        }
+        private async void btnCalibrateMp_Click(object sender, EventArgs e) => await Calibrate(false);
+        private async void chkMpMonitor_CheckedChanged(object sender, EventArgs e) => await ChangeMonitor(false);
     }
 }

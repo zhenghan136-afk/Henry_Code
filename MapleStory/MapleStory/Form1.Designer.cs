@@ -1,4 +1,4 @@
-﻿namespace MapleStory
+namespace MapleStory
 {
     partial class Form1
     {
@@ -36,16 +36,18 @@
             txtWindowTitle = new TextBox();
             btnCastSet3 = new Button();
             lblSet3Countdown = new Label();
+            lblSet1Interval = new Label();
+            numSet1Interval = new NumericUpDown();
             chkOverlay = new CheckBox();
-            btnMoveOverlay = new Button();
             chkMpMonitor = new CheckBox();
             lblMpThreshold = new Label();
             numMpThreshold = new NumericUpDown();
             lblMpPotionKey = new Label();
-            cmbMpPotionKey = new ComboBox();
+            cmbMpPotionKey = new BindingCombo();
             btnCalibrateMp = new Button();
             lblMpStatus = new Label();
             ((System.ComponentModel.ISupportInitialize)numMpThreshold).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)numSet1Interval).BeginInit();
             SuspendLayout();
             // 
             // btnStart
@@ -124,6 +126,25 @@
             lblSet3Countdown.Text = "倒數：未開始";
             lblSet3Countdown.Visible = false;
             //
+            // lblSet1Interval
+            //
+            lblSet1Interval.AutoSize = true;
+            lblSet1Interval.Location = new Point(250, 24);
+            lblSet1Interval.Name = "lblSet1Interval";
+            lblSet1Interval.Size = new Size(200, 20);
+            lblSet1Interval.TabIndex = 17;
+            lblSet1Interval.Text = "攻擊間隔 (ms)";
+            //
+            // numSet1Interval
+            //
+            numSet1Interval.Location = new Point(250, 48);
+            numSet1Interval.Maximum = new decimal(new int[] { 2000, 0, 0, 0 });
+            numSet1Interval.Minimum = new decimal(new int[] { 16, 0, 0, 0 });
+            numSet1Interval.Name = "numSet1Interval";
+            numSet1Interval.Size = new Size(80, 27);
+            numSet1Interval.TabIndex = 18;
+            numSet1Interval.Value = new decimal(new int[] { 50, 0, 0, 0 });
+            //
             // chkOverlay
             //
             chkOverlay.AutoSize = true;
@@ -131,21 +152,9 @@
             chkOverlay.Name = "chkOverlay";
             chkOverlay.Size = new Size(150, 24);
             chkOverlay.TabIndex = 15;
-            chkOverlay.Text = "顯示倒數浮動視窗";
+            chkOverlay.Text = "顯示 Set 3 倒數";
             chkOverlay.UseVisualStyleBackColor = true;
-            chkOverlay.Visible = false;
             chkOverlay.CheckedChanged += chkOverlay_CheckedChanged;
-            //
-            // btnMoveOverlay
-            //
-            btnMoveOverlay.Location = new Point(615, 248);
-            btnMoveOverlay.Name = "btnMoveOverlay";
-            btnMoveOverlay.Size = new Size(160, 32);
-            btnMoveOverlay.TabIndex = 16;
-            btnMoveOverlay.Text = "解鎖位置（可拖曳）";
-            btnMoveOverlay.UseVisualStyleBackColor = true;
-            btnMoveOverlay.Visible = false;
-            btnMoveOverlay.Click += btnMoveOverlay_Click;
             //
             // chkMpMonitor
             //
@@ -224,8 +233,9 @@
             Controls.Add(numMpThreshold);
             Controls.Add(lblMpThreshold);
             Controls.Add(chkMpMonitor);
-            Controls.Add(btnMoveOverlay);
             Controls.Add(chkOverlay);
+            Controls.Add(numSet1Interval);
+            Controls.Add(lblSet1Interval);
             Controls.Add(lblSet3Countdown);
             Controls.Add(btnCastSet3);
             Controls.Add(txtWindowTitle);
@@ -238,6 +248,7 @@
             Text = "Form1";
             Load += Form1_Load;
             ((System.ComponentModel.ISupportInitialize)numMpThreshold).EndInit();
+            ((System.ComponentModel.ISupportInitialize)numSet1Interval).EndInit();
             ResumeLayout(false);
             PerformLayout();
         }
@@ -252,8 +263,9 @@
         private TextBox txtWindowTitle;
         private Button btnCastSet3;
         private Label lblSet3Countdown;
+        private Label lblSet1Interval;
+        private NumericUpDown numSet1Interval;
         private CheckBox chkOverlay;
-        private Button btnMoveOverlay;
         private CheckBox chkMpMonitor;
         private Label lblMpThreshold;
         private NumericUpDown numMpThreshold;
