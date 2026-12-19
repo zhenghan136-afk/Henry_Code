@@ -29,8 +29,8 @@ public partial class Form1
 
     private void ResetOverlayPosition()
     {
-        _overlayPosition = null;
         if (_statusOverlay != null) _statusOverlay.Location = DefaultOverlayLocation(_statusOverlay.Size);
+        _overlayPosition = null;
         ScheduleSave();
     }
 
@@ -89,18 +89,26 @@ public partial class Form1
         if (!_statusOverlay.Visible) _statusOverlay.Show();
     }
 
-    // 預設擺在遊戲視窗客戶區的右上角附近；找不到遊戲視窗就擺在主螢幕右上角
+    // 已知版面的小地圖約佔左上四分之一高度，預留間距給不同縮放。
+    private static Point LeftBelowMap(Rectangle area, Size size)
+    {
+        int x = area.Left + Math.Min(20, Math.Max(0, area.Width - size.Width));
+        int y = area.Top + Math.Min(area.Height * 31 / 100, Math.Max(0, area.Height - size.Height - 12));
+        return new Point(x,y);
+    }
+
     private Point DefaultOverlayLocation(Size size)
     {
         IntPtr gameHwnd = FindGameWindow();
         if (gameHwnd != IntPtr.Zero)
         {
             Rectangle clientRect = GetGameClientScreenRect(gameHwnd);
-            if (clientRect.Width > size.Width && clientRect.Height > size.Height)
-                return new Point(clientRect.Right - size.Width - 20, clientRect.Y + 20);
+            var visible = Rectangle.Intersect(clientRect, Screen.FromHandle(gameHwnd).WorkingArea);
+            if (visible.Width >= size.Width && visible.Height >= size.Height)
+                return LeftBelowMap(visible, size);
         }
         Rectangle screen = Screen.FromControl(this).WorkingArea;
-        return new Point(screen.Right - size.Width - 20, screen.Y + 20);
+        return LeftBelowMap(screen, size);
     }
 
     private static bool HasPattern(Bitmap sample)
@@ -125,7 +133,7 @@ public partial class Form1
         var hwnd = FindGameWindow();
         if (hwnd == IntPtr.Zero) { SkillStatus("找不到遊戲視窗。"); return; }
         _selecting = true;
-        editTools.Enabled = monitor.Enabled = false;
+        editTools.Enabled = testSkills.Enabled = false;
         var previous = WindowState;
         try
         {
@@ -134,9 +142,8 @@ public partial class Form1
             await Task.Delay(600);
             if (_closing) return;
             var bounds = GetGameClientScreenRect(hwnd);
-            var area = _strip;
-            area.Offset(bounds.Location);
-            if (_client != bounds.Size || !bounds.Contains(area))
+            var area = SkillArea(bounds);
+            if (area.IsEmpty || !bounds.Contains(area))
             { SkillStatus("遊戲尺寸已變更，請重新校準技能列。"); return; }
             if (GetForegroundWindow() != hwnd || !VisibleArea(hwnd, area))
             { SkillStatus("技能列被遮蔽。請先切回遊戲，再回助手按預覽新增。"); return; }
@@ -178,7 +185,7 @@ public partial class Form1
         {
             _selecting = false;
             if (!_closing) WindowState = previous;
-            editTools.Enabled = monitor.Enabled = true;
+            editTools.Enabled = testSkills.Enabled = true;
             FinishCloseIfIdle();
         }
     }

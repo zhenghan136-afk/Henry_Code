@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -75,10 +75,6 @@ namespace MapleStory
         // 確保一次完整的按鍵 down/up 不會被另一個背景工作插隊（詳見 SendKeyHardwareAsync）
         private readonly SemaphoreSlim _sendKeyLock = new SemaphoreSlim(1, 1);
         private int currentTemplate = 1;
-        // Set 1 平砍 A 鍵的間隔基準值（ms），實際值會在此基礎上隨機 ±15ms。
-        // 在按下 Start 的當下從介面取值，執行中改動不會影響已啟動的迴圈。
-        private int _set1AttackIntervalMs = 50;
-        private const int SET1_ATTACK_JITTER_MS = 15;
         private string _targetWindowKeyword = "MapleStory";
         private bool _lastFocusState = true;
 
@@ -171,9 +167,7 @@ namespace MapleStory
             // Set 3 是手動一次性施放技能組合，不走 Start/Stop 那種持續迴圈，
             // 選到 Set 3 時額外顯示「施放技能」鍵，Start/Stop 一律保留不隱藏。
             // 攻擊間隔只有 Set 1 的平砍迴圈會用到，其他模式顯示出來只會造成誤會
-            bool isSet1 = currentTemplate == 1;
-            lblSet1Interval.Visible = isSet1;
-            numSet1Interval.Visible = isSet1;
+            UpdateAttackControls();
 
             bool isSet3 = currentTemplate == 3;
             btnCastSet3.Visible = isSet3;
@@ -222,6 +216,7 @@ namespace MapleStory
         {
             // 保留 UI 訊息迴圈，讓取消後的 finally 能完成放鍵及清理。
             _closing = true;
+            zakum.Checked = false;
             Enabled = false;
             ExecuteEmergencyStop();
             if (HasActiveWork)
@@ -233,6 +228,7 @@ namespace MapleStory
             _saveTimer.Stop();
             if (!_loadFailed) SaveSettings();
             _statusOverlay?.Close(); // 浮動視窗不屬於主視窗，不主動關閉的話程式不會真正結束
+            _zakumForm?.Close();
             UnregisterHotKey(this.Handle, STOP_HOTKEY_ID);
             UnregisterHotKey(this.Handle, CAST_HOTKEY_ID);
             base.OnFormClosing(e);
@@ -244,6 +240,9 @@ namespace MapleStory
             if (m.Msg == WM_HOTKEY)
             {
                 int hotkeyId = m.WParam.ToInt32();
+                if (hotkeyId == ZakumHotkeyId && _registeredZakumKey != Keys.None &&
+                    (Keys)((m.LParam.ToInt64() >> 16) & 0xffff) == _registeredZakumKey)
+                    _zakumForm?.Restart();
                 if (hotkeyId == STOP_HOTKEY_ID)
                 {
                     ExecuteEmergencyStop();
@@ -268,7 +267,7 @@ namespace MapleStory
         };
 
         // --- 非同步硬體級模擬 ---
-        private async Task SendKeyHardwareAsync(ushort vkCode, CancellationToken token, IntPtr mpWindow = default, int hold = 25, bool skill = false)
+        private async Task<bool> SendKeyHardwareAsync(ushort vkCode, CancellationToken token, IntPtr mpWindow = default, int hold = 25, Func<bool>? skillValid = null, IntPtr movementTarget = default, Func<bool>? supplyValid = null)
         {
             // 模式等待焦點恢復，MP 則丟棄失焦前的讀值，下一輪重新量測。
 
@@ -291,23 +290,29 @@ namespace MapleStory
                     token.ThrowIfCancellationRequested();
                     bool active = IsGameWindowActive(out IntPtr foreground);
                     if (mpWindow == IntPtr.Zero) UpdateFocusStatus(active);
-                    else if (!active || foreground != mpWindow) return;
+                    else if (!active || foreground != mpWindow || _selecting) return false;
+                    if (movementTarget != IntPtr.Zero && (!active || foreground != movementTarget ||
+                        _selecting || Blocked || !move.Checked || _set3Cts != null)) return false;
 
-                    if (skill && (Manual || _paused)) return;
+                    if (supplyValid != null && !supplyValid()) return false;
+                    if (skillValid != null && (Manual || _paused || !skillValid())) return false;
                     if (!_selecting && active && (mpWindow != IntPtr.Zero || (!Blocked && (_set3Cts == null || token == _set3Cts.Token))))
                     {
+                        if (skillValid != null || vkCode == 0x41) ReleaseAttack();
                         if (mpWindow == IntPtr.Zero)
                             _lastAction = $"送出  {((Keys)vkCode)}   ·   {hold} ms";
                         if (SendInput(1, new[] { inputDown }, size) != 1)
                             throw new InvalidOperationException($"無法按下按鍵 0x{vkCode:X2}，請確認視窗權限。");
                         try
                         {
-                            if (hold <= 25) await Task.Delay(hold, token);
+                            if ((hold <= 25 || skillValid != null) && movementTarget == IntPtr.Zero) await Task.Delay(hold, token);
                             else
                             {
                                 long end = Now + hold;
-                                while (Now < end && !Blocked && GetForegroundWindow() == foreground)
+                                while (Now < end && !Blocked && GetForegroundWindow() == foreground &&
+                                    (movementTarget == IntPtr.Zero || !_selecting))
                                     await Task.Delay((int)Math.Clamp(end - Now, 1, 20), token);
+                                if (movementTarget != IntPtr.Zero && Now < end) return false;
                             }
                         }
                         finally
@@ -315,7 +320,7 @@ namespace MapleStory
                             if (SendInput(1, new[] { inputUp }, size) != 1)
                                 throw new InvalidOperationException($"無法放開按鍵 0x{vkCode:X2}，請手動放開並確認視窗權限。");
                         }
-                        return;
+                        return true;
                     }
                 }
                 finally
@@ -341,16 +346,14 @@ namespace MapleStory
             _cycles = 0;
             _lastAction = "準備中";
             _moveRemaining = (long)moveSeconds.Value * 1000;
-            _nextF = Now + 273000;
             _paused = false;
             _cts = new CancellationTokenSource();
             btnStart.Enabled = false;
             btnStop.Enabled = true;
             cmbTemplate.Enabled = false;
             txtWindowTitle.Enabled = false;
-            numSet1Interval.Enabled = false;
+            UpdateAttackControls();
             RefreshWindowKeyword();
-            _set1AttackIntervalMs = (int)numSet1Interval.Value;
             _lastFocusState = true;
             SetStatus($"準備中，3 秒後開始 Set {currentTemplate}，請切換到遊戲視窗");
 
@@ -381,38 +384,9 @@ namespace MapleStory
                 btnStop.Enabled = false;
                 cmbTemplate.Enabled = true;
                 txtWindowTitle.Enabled = !HasActiveWork;
-                numSet1Interval.Enabled = true;
+                UpdateAttackControls();
                 SetStatus("待機中");
                 FinishCloseIfIdle();
-            }
-        }
-
-        // ==========================================
-        // Set 1 只在實際攻擊期間累計移動時間。
-        private async Task RunTemplate1Async(CancellationToken token)
-        {
-            _nextF = Now + Random.Shared.Next(267000, 273001);
-            long elapsed = 0;
-            while (!token.IsCancellationRequested)
-            {
-                if (Now >= _nextF)
-                {
-                    await ModeDelay(Random.Shared.Next(150, 501), token);
-                    await SendKeyHardwareAsync(0x46, token);
-                    _nextF = Now + Random.Shared.Next(267000, 273001);
-                }
-                long interval = (long)moveSeconds.Value * 1000;
-                if (!move.Checked) elapsed = 0;
-                if (move.Checked && elapsed >= interval)
-                {
-                    await MovePair(token);
-                    elapsed = 0;
-                }
-                _moveRemaining = interval - elapsed;
-                await SendKeyHardwareAsync(0x41, token);
-                _cycles++;
-                int delay = Math.Max(1, _set1AttackIntervalMs + Random.Shared.Next(-SET1_ATTACK_JITTER_MS, SET1_ATTACK_JITTER_MS + 1));
-                elapsed += 25 + await ModeDelay(delay, token);
             }
         }
 
@@ -536,7 +510,7 @@ namespace MapleStory
         private void ExecuteEmergencyStop()
         {
             ExecuteStop();
-            monitor.Checked = false;
+            StopSkills();
             chkMpMonitor.Checked = false;
             hpEnabled.Checked = false;
             ClearAlarm();
@@ -751,6 +725,7 @@ namespace MapleStory
                 // 若不排除，校準時會把縮到最小的自己當成遊戲視窗，取到 0x0 的客戶區而崩潰。
                 if (hWnd == this.Handle) return true;
                 if (_statusOverlay != null && !_statusOverlay.IsDisposed && hWnd == _statusOverlay.Handle) return true;
+                if (_zakumForm != null && !_zakumForm.IsDisposed && hWnd == _zakumForm.Handle) return true;
 
                 // 最小化的視窗客戶區是 0x0，一樣不能拿來當擷取目標
                 if (IsIconic(hWnd)) return true;

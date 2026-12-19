@@ -1,4 +1,4 @@
-﻿namespace MapleStory
+namespace MapleStory
 {
     partial class Form1
     {
@@ -43,7 +43,7 @@
             lblMpThreshold = new Label();
             numMpThreshold = new NumericUpDown();
             lblMpPotionKey = new Label();
-            cmbMpPotionKey = new ComboBox();
+            cmbMpPotionKey = new BindingCombo();
             btnCalibrateMp = new Button();
             lblMpStatus = new Label();
             ((System.ComponentModel.ISupportInitialize)numMpThreshold).BeginInit();
@@ -133,7 +133,7 @@
             lblSet1Interval.Name = "lblSet1Interval";
             lblSet1Interval.Size = new Size(200, 20);
             lblSet1Interval.TabIndex = 17;
-            lblSet1Interval.Text = "Set 1 攻擊間隔 (ms)，含隨機 ±15：";
+            lblSet1Interval.Text = "攻擊間隔 (ms)";
             //
             // numSet1Interval
             //

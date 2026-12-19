@@ -1,4 +1,4 @@
-﻿using System.Runtime.InteropServices;
+using System.Runtime.InteropServices;
 
 namespace MapleStory;
 
@@ -8,44 +8,93 @@ public partial class Form1
     private readonly Panel editTools = new();
     private Rectangle _strip;
     private Size _client;
-    private bool _selecting, _test;
+    private bool _selecting, _test, _syncSkills;
+    private Button testSkills = null!, toggleSkills = null!, acknowledge = null!, retry = null!;
+    private readonly NumericUpDown castGap = Number(500, 200, 3000);
+    private readonly Queue<string> skillHistory = new();
+    // 獨立於技能間隔。辨識中斷時限時放行，避免永久卡住 Set 1。
+    private long yieldAttackUntil;
+    private bool resumeAttackAfterSkills;
+    private bool YieldingAttack => Now < yieldAttackUntil;
+    private string lastBlock = "";
+
+    private void RecordSkill(string text)
+    {
+        if (skillHistory.Count >= 200) skillHistory.Dequeue();
+        skillHistory.Enqueue($"{DateTime.Now:HH:mm:ss.fff}  {text}");
+    }
+
+    private void ShowSkillHistory()
+    {
+        using var dialog = new Form { Text = "本次技能紀錄", Width = 620, Height = 440,
+            StartPosition = FormStartPosition.CenterParent, Font = Font };
+        dialog.Controls.Add(new TextBox { Dock = DockStyle.Fill, ReadOnly = true, Multiline = true,
+            ScrollBars = ScrollBars.Vertical, Lines = skillHistory.Reverse().ToArray() });
+        dialog.ShowDialog(this);
+    }
     private CancellationTokenSource? _skillCts;
-    private string _skillMessage = "請先校準技能列，再擷取每個圖示。";
+    private string _skillMessage = "先施放技能，再按「掃描遊戲視窗」。";
     private static readonly Dictionary<string, ushort> KeyMap = new(PotionKeyMap) { ["Space"] = 32, ["Page Up"] = 33, ["Delete"] = 46 };
     private sealed class Skill(Bitmap image)
     {
         public readonly IconMatcher Icon = new(image);
         public int Missing, Attempts;
         public bool Failed, Present, Acknowledged;
-        public long CheckAt, Expiry;
+        public long CheckAt, Expiry, ShowUntil;
+        public string LastCast = "", SentAt = "";
     }
 
     private void BuildSkills(Control page)
     {
-        Put(page, monitor, 16, 6, 178);
+        toggleSkills = ActionButton(page, "開始技能監控", 16, 6, 178, (_,_) =>
+        {
+            if (_skillCts != null) StopSkills();
+            else if (!_selecting && grid.EndEdit()) StartSkills(false);
+        });
+        testSkills = ActionButton(page, "只測辨識（不送鍵）", 785, 308, 160, (_,_) =>
+        {
+            if (_test) StopSkills();
+            else if (_skillCts == null && !_selecting) StartSkills(true);
+            else SkillStatus("請先停止技能監控，再測試辨識。");
+        });
         Put(page, sound, 205, 6, 143);
-        Put(page, floating, 360, 6, 136);
-        ActionButton(page, "解除警報", 650, 6, 131, (_, _) => ClearAlarm());
-        ActionButton(page, "重新嘗試", 791, 6, 151, (_, _) =>
+        Put(page, floating, 338, 6, 128);
+        ActionButton(page, "施放紀錄", 465, 6, 125, (_, _) => ShowSkillHistory());
+        acknowledge = ActionButton(page, "關閉本次警報", 600, 6, 158, (_, _) => ClearAlarm());
+        retry = ActionButton(page, "重試失敗技能", 770, 6, 165, (_, _) =>
         {
             foreach (DataGridViewRow row in grid.Rows)
                 if (row.Tag is Skill s && s.Failed) ResetSkill(row);
             ClearAlarm();
         });
         Put(page, editTools, 14, 49, 935, 43);
-        ActionButton(editTools, "校準技能列", 0, 1, 164, async (_, _) => await SelectSkill(true));
-        ActionButton(editTools, "預覽新增", 173, 1, 152, async (_, _) => await PreviewIcons());
-        ActionButton(editTools, "重新擷取", 334, 1, 149, async (_, _) => await SelectSkill(false, true));
-        ActionButton(editTools, "刪除選取", 492, 1, 150, (_, _) =>
+        var more = Put(page,new Panel(),14,307,765,42);
+        var timing = Put(page,new Panel(),14,351,937,44);
+        var primary = ActionButton(editTools,"掃描遊戲視窗",0,1,205,async (_,_)=>await ScanSkills());
+        primary.BackColor = Blue;
+        primary.ForeColor = Color.White;
+        Caption(editTools,"勾選技能，點按鍵欄直接按鍵，再按「開始技能監控」",220,1,550);
+        var advanced = Put(editTools, Toggle("進階設定"), 785,1,145);
+
+        acknowledge.Visible = retry.Visible = testSkills.Visible = more.Visible = timing.Visible = false;
+        advanced.CheckedChanged += (_,_) =>
         {
-            if (grid.CurrentRow is not { } row) return;
-            var image = (Bitmap)row.Cells[0].Value;
-            grid.Rows.Remove(row);
-            image.Dispose();
+            testSkills.Visible = more.Visible = timing.Visible = advanced.Checked;
+            grid.Columns[4].Visible = grid.Columns[6].Visible = grid.Columns[7].Visible = advanced.Checked;
+            grid.Height = (advanced.Checked ? more.Top : skillInfo.Top) - grid.Top - 6;
+            grid.Columns[5].FillWeight = advanced.Checked ? 215 : 350;
+        };
+        editTools.EnabledChanged += (_,_)=> more.Enabled=editTools.Enabled;
+        ActionButton(more, "校準技能列", 0, 1, 164, async (_, _) => await SelectSkill(true));
+        ActionButton(more, "預覽新增", 173, 1, 152, async (_, _) => await PreviewIcons());
+        ActionButton(more, "重新擷取", 334, 1, 149, async (_, _) => await SelectSkill(false, true));
+        ActionButton(more, "刪除選取", 492, 1, 150, (_, _) =>
+        {
+            if (grid.CurrentRow is { } row) ConfirmDeleteSkill(row);
         });
-        ActionButton(editTools, "手動框選", 653, 1, 105, async (_, _) => await SelectSkill(false));
-        ActionButton(editTools, "測試辨識（不送鍵）", 765, 1, 160, (_, _) => { _test = true; monitor.Checked = true; });
-        Put(page, grid, 16, 96, 925, 203);
+        ActionButton(more, "手動框選", 653, 1, 105, async (_, _) => await SelectSkill(false));
+
+        Put(page, grid, 16, 96, 925, 295);
         grid.BackgroundColor = Color.White;
         grid.GridColor = Mist;
         grid.RowHeadersVisible = grid.AllowUserToAddRows = grid.AllowUserToDeleteRows = grid.MultiSelect = false;
@@ -57,35 +106,94 @@ public partial class Form1
         grid.Columns.Add("skill", "技能名稱");
         grid.Columns[1].Width = 143;
         for (ushort k = 65; k <= 90; k++) KeyMap[((char)k).ToString()] = k;
-        grid.Columns.Add(new DataGridViewComboBoxColumn { HeaderText = "按鍵", DataSource = KeyMap.Keys.Order().ToArray(), Width = 120 });
-        grid.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "補放", Width = 64 });
+        grid.Columns.Add(new DataGridViewComboBoxColumn { HeaderText = "按鍵", DataSource = KeyMap.Keys.Order().Prepend(NoKey).ToArray(), Width = 120 });
+        grid.Columns.Add(new DataGridViewComboBoxColumn
+        {
+            HeaderText = "執行方式", Width = 126, ValueType = typeof(bool),
+            DisplayMember = "Title", ValueMember = "Auto",
+            DataSource = new[] { new { Title = "僅提醒", Auto = false }, new { Title = "自動施放", Auto = true } }
+        });
         grid.Columns.Add("duration", "持續秒數");
         grid.Columns.Add("result", "狀態 / 估計剩餘");
-        grid.Columns[5].Width = 215;
+        grid.Columns[5].Width = 350;
         grid.Columns.Add("score", "相似度");
         grid.Columns.Add("fails", "失敗");
         grid.Columns[7].Width = 77;
+        grid.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "監控", Width = 65, DisplayIndex = 0 });
+        grid.Columns[4].Visible = grid.Columns[6].Visible = grid.Columns[7].Visible = false;
+        grid.Columns[6].Width = 80;
+        grid.Columns[7].Width = 58;
+        var delete = new DataGridViewButtonColumn
+        {
+            Name = "deleteSkill", HeaderText = "操作", Text = "刪除",
+            UseColumnTextForButtonValue = true, Width = 74, ReadOnly = true,
+            FlatStyle = FlatStyle.Flat,
+            DefaultCellStyle = new DataGridViewCellStyle
+            {
+                ForeColor = Color.Firebrick, SelectionForeColor = Color.Firebrick,
+                BackColor = Color.MistyRose, SelectionBackColor = Color.MistyRose
+            }
+        };
+        grid.Columns.Add(delete);
+        grid.CellContentClick += (_, e) =>
+        {
+            if (e.RowIndex >= 0 && e.ColumnIndex == delete.Index)
+                ConfirmDeleteSkill(grid.Rows[e.RowIndex]);
+        };
+        grid.CellClick += (_, e) =>
+        {
+            if (e.RowIndex >= 0 && e.ColumnIndex == 5 && grid.Rows[e.RowIndex].Tag is Skill { Failed: true })
+                ResetSkill(grid.Rows[e.RowIndex]);
+        };
+        grid.EditMode = DataGridViewEditMode.EditOnEnter;
         foreach (DataGridViewColumn c in grid.Columns)
         {
             c.SortMode = DataGridViewColumnSortMode.NotSortable;
-            if (c.Index >= 5) c.ReadOnly = true;
+            if (c.Index is >= 5 and <= 7) c.ReadOnly = true;
         }
-        Field(page, "偵測 (ms)", scan, 308, 16);
-        Field(page, "確認 (ms)", verify, 308, 342);
-        Caption(page, "失敗上限", 694, 308, 114);
-        Put(page, limit, 818, 310, 120);
-        Put(page, skillInfo, 16, 352, 925, 48);
-        Caption(page, "雙擊編輯名稱及持續秒數。首次看見圖示時剩餘時間未知。測試模式需切回遊戲，取消勾選即可結束。", 16, 410, 930);
-        monitor.CheckedChanged += MonitorChanged;
+        void Timing(string label, NumericUpDown input, int x)
+        {
+            Caption(timing, label, x, 1, 110);
+            Put(timing, input, x + 112, 3, 109);
+        }
+        Timing("偵測 (ms)", scan, 2);
+        Timing("施放間隔 (ms)", castGap, 234);
+        Timing("生效確認 (ms)", verify, 466);
+        Timing("失敗上限", limit, 698);
+        Put(page, skillInfo, 16, 397, 925, 53);
+        grid.CellValueChanged += SkillEdited;
         FormClosed += (_, _) => { foreach (DataGridViewRow r in grid.Rows) ((Bitmap)r.Cells[0].Value).Dispose(); };
     }
 
-    private readonly Label skillInfo = new() { ForeColor = Blue, Text = "先校準完整技能列，再框選單一圖示。可用 Esc 取消。" };
+    private readonly Label skillInfo = new() { ForeColor = Blue, Text = "先施放技能，再按「掃描遊戲視窗」。" };
     private void AddSkill(Bitmap bmp, string name, string key, bool auto, int duration)
     {
-        int index = grid.Rows.Add(bmp, name, key, auto, duration.ToString(), "待機", "—", "0");
+        int index = grid.Rows.Add(bmp, name, key, auto, duration.ToString(), "未監控", "—", "0", false);
         grid.Rows[index].Tag = new Skill(bmp);
         ScheduleSave();
+    }
+
+    private void ConfirmDeleteSkill(DataGridViewRow row)
+    {
+        if (_closing || row.DataGridView != grid || !grid.EndEdit()) return;
+        string name = row.Cells[1].Value?.ToString() ?? "未命名";
+        string message = $"確定刪除第 {row.Index + 1} 列「{name}」（按鍵 {row.Cells[2].Value}）嗎？\n此技能的圖示與設定也會移除。";
+        if (MessageBox.Show(this, message, "刪除技能", MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+            RemoveSkill(row);
+    }
+
+    private void RemoveSkill(DataGridViewRow row)
+    {
+        if (_closing || row.DataGridView != grid) return;
+        var image = (Bitmap)row.Cells[0].Value;
+        grid.Rows.Remove(row); // RowsRemoved 會排程自動儲存
+        image.Dispose();
+        if (_skillCts != null && !grid.Rows.Cast<DataGridViewRow>().Any(r => _test || EnabledSkill(r)))
+            _skillCts.Cancel();
+        RefreshAlarm();
+        RefreshOverlay();
+        SkillStatus($"已刪除技能，剩餘 {grid.Rows.Count} 個圖示。");
     }
 
     private static void ResetSkill(DataGridViewRow row)
@@ -111,7 +219,7 @@ public partial class Form1
     {
         var row = grid.CurrentRow;
         if (replace && row == null) { SkillStatus("請先選擇要替換的技能。"); return; }
-        editTools.Enabled = monitor.Enabled = false;
+        editTools.Enabled = testSkills.Enabled = false;
         try
         {
             if (await SelectSnapshot(region ? "框選技能列" : "框選單一技能") is not { } picked) return;
@@ -159,7 +267,7 @@ public partial class Form1
             SkillStatus($"已擷取，共 {grid.Rows.Count} 個圖示。請設定快捷鍵並測試辨識。");
         }
         catch (Exception ex) { SkillStatus(ex.Message); MessageBox.Show(ex.Message); }
-        finally { editTools.Enabled = monitor.Enabled = true; }
+        finally { editTools.Enabled = testSkills.Enabled = true; }
     }
 
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point p);
@@ -174,66 +282,112 @@ public partial class Form1
 
     private void SkillStatus(string message) => skillInfo.Text = _skillMessage = message;
 
-    private async void MonitorChanged(object? sender, EventArgs args)
+    private void SkillBlocked(string reason)
     {
-        if (!monitor.Checked)
+        if (lastBlock != reason) RecordSkill(reason);
+        lastBlock = reason;
+        SkillStatus(reason);
+    }
+    private void SkillEdited(object? sender, DataGridViewCellEventArgs e)
+    {
+        if (_loading || _syncSkills || _closing || _test || e.RowIndex < 0 ||
+            e.ColumnIndex is not (2 or 3 or 8)) return;
+        var row = grid.Rows[e.RowIndex];
+        if (row.Tag is not Skill) return;
+        _syncSkills = true;
+        try
         {
-            if (_skillCts != null) { monitor.Enabled = false; _skillCts.Cancel(); }
+            if (e.ColumnIndex == 3 && Convert.ToBoolean(row.Cells[3].Value))
+            {
+                if (KeyMap.ContainsKey(row.Cells[2].Value?.ToString() ?? ""))
+                    row.Cells[8].Value = true;
+                else
+                {
+                    row.Cells[3].Value = false;
+                    SkillStatus("請先選擇技能按鍵，再選自動施放。");
+                }
+            }
+            if (e.ColumnIndex == 2 && !KeyMap.ContainsKey(row.Cells[2].Value?.ToString() ?? ""))
+                row.Cells[3].Value = false;
+            ResetSkill(row);
+            row.Cells[5].Value = EnabledSkill(row) ? (_skillCts == null ? "已選取" : "等待辨識") : "未監控";
+            row.Cells[6].Value = "—";
+        }
+        finally { _syncSkills = false; }
+        if (_skillCts != null && !grid.Rows.Cast<DataGridViewRow>().Any(EnabledSkill)) StopSkills();
+    }
+
+    private void StopSkills() => _skillCts?.Cancel();
+
+    private async void StartSkills(bool test)
+    {
+        if (_closing || _skillCts != null) return;
+        if (_strip.IsEmpty || !grid.Rows.Cast<DataGridViewRow>().Any(r => test || EnabledSkill(r)))
+        {
+            SkillStatus("請先掃描技能，勾選要監控的圖示。");
             return;
         }
-        grid.EndEdit();
-        if (_closing || _skillCts != null) return;
         using var cts = new CancellationTokenSource();
         _skillCts = cts;
-        grid.ReadOnly = true;
+        _test = test;
+        lastBlock = "";
+        RecordSkill(test ? "開始辨識測試" : "開始監控");
+        toggleSkills.Text = test ? "結束測試" : "停止技能監控";
+        testSkills.Text = test ? "結束測試" : "只測辨識（不送鍵）";
+        testSkills.Enabled = test;
+        if (test) grid.ReadOnly = true;
+        grid.Columns[4].ReadOnly = true;
         editTools.Enabled = txtWindowTitle.Enabled = false;
         try
         {
-            if (_strip.IsEmpty) throw new InvalidOperationException("請先按「校準技能列」，框選整排技能。");
-            if (grid.Rows.Count == 0) throw new InvalidOperationException("已校準範圍，尚無圖示。請按「預覽新增」，點選需要監控的圖示中央。");
             foreach (DataGridViewRow row in grid.Rows)
             {
-                if (!int.TryParse(row.Cells[4].Value?.ToString(), out int sec) || sec < 1 || sec > 86400 ||
-                    !KeyMap.ContainsKey(row.Cells[2].Value?.ToString() ?? ""))
-                    throw new InvalidOperationException("請設定按鍵及 1～86400 秒的持續時間。");
-                var bmp = (Bitmap)row.Cells[0].Value;
-                if (bmp.Width > _strip.Width || bmp.Height > _strip.Height)
-                    throw new InvalidOperationException("校準範圍小於技能圖示，請重新校準。");
+                if (!test && !EnabledSkill(row)) continue;
                 ResetSkill(row);
             }
             RefreshWindowKeyword();
+            SkillStatus(test ? "測試中，不送鍵。請切回遊戲。" : "技能監控已開啟，請切回遊戲。");
             await WatchSkills(cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { SkillStatus("技能監控已停止"); }
-        catch (Exception ex) { SkillStatus(ex.Message); }
+        catch (Exception ex) { StopSkills(); SkillStatus(ex.Message); }
         finally
         {
+            RecordSkill("停止監控");
             _skillCts = null;
-            _skillUntil = 0;
+            _skillUntil = yieldAttackUntil = 0;
             _test = false;
-            grid.ReadOnly = false;
-            foreach (DataGridViewColumn c in grid.Columns) c.ReadOnly = c.Index == 0 || c.Index >= 5;
-            monitor.Checked = false;
-            monitor.Enabled = editTools.Enabled = true;
+            if (grid.ReadOnly) grid.ReadOnly = false;
+            foreach (DataGridViewColumn c in grid.Columns) c.ReadOnly = c.Index == 0 || c.Index is >= 5 and <= 7 || c is DataGridViewButtonColumn;
+            testSkills.Text = "只測辨識（不送鍵）";
+            testSkills.Enabled = editTools.Enabled = true;
             txtWindowTitle.Enabled = !HasActiveWork;
             FinishCloseIfIdle();
+            toggleSkills.Text = "開始技能監控";
+            foreach (DataGridViewRow row in grid.Rows)
+                row.Cells[5].Value = EnabledSkill(row) ? "已選取" : "未監控";
         }
     }
 
     private async Task WatchSkills(CancellationToken token)
     {
+        bool queued = false;
         while (true)
         {
-            await Task.Delay((int)scan.Value, token);
+            int delay = (int)scan.Value;
+            if (queued && _skillUntil > Now)
+                delay = (int)Math.Min(delay, Math.Max(1, _skillUntil - Now));
+            await Task.Delay(delay, token);
             if (_selecting) continue;
-            if (!IsGameWindowActive(out var hwnd)) { SkillStatus("等待遊戲視窗回到前景"); continue; }
+            if (!IsGameWindowActive(out var hwnd)) { SkillBlocked("等待遊戲視窗回到前景"); continue; }
             var bounds = GetGameClientScreenRect(hwnd);
-            var area = _strip;
-            area.Offset(bounds.Location);
-            if (_client != bounds.Size || !bounds.Contains(area) || !VisibleArea(hwnd, area))
-            { SkillStatus("技能列被遮蔽或尺寸已變更，已暫停判定。"); continue; }
+            var area = SkillArea(bounds);
+            if (area.IsEmpty || !bounds.Contains(area))
+            { SkillBlocked("遊戲尺寸已變更，請重新掃描技能列。"); continue; }
+            if (!VisibleArea(hwnd, area)) { SkillBlocked("技能列被遮蔽，請移開遮擋視窗。"); continue; }
+            bool hovering = area.Contains(Cursor.Position);
 
-            var rows = grid.Rows.Cast<DataGridViewRow>().ToArray();
+            var rows = grid.Rows.Cast<DataGridViewRow>().Where(r => _test || EnabledSkill(r)).OrderBy(r => ((Skill)r.Tag!).Attempts).ToArray();
             var icons = rows.Select(r => ((Skill)r.Tag!).Icon).ToArray();
             int[] scores;
             try
@@ -242,32 +396,57 @@ public partial class Form1
                 {
                     using var bmp = CaptureStrip(area);
                     var frame = new IconMatcher(bmp);
+                    if (frame.HasAnnouncement(Math.Min(_strip.Height, area.Height > 150 ? area.Height / 2 : area.Height))) return Array.Empty<int>();
                     return icons.Select(i => frame.Score(i, token)).ToArray();
                 }, token);
             }
             catch (System.ComponentModel.Win32Exception ex) { SkillStatus(ex.Message); continue; }
             token.ThrowIfCancellationRequested();
-            if (GetForegroundWindow() != hwnd || bounds != GetGameClientScreenRect(hwnd) || !VisibleArea(hwnd, area)) continue;
-            SkillStatus(_test ? "測試辨識中，技能監控不送鍵" : $"已辨識 {scores.Count(v => v >= 90)} / {rows.Length} 個圖示");
+            if (_selecting || GetForegroundWindow() != hwnd || bounds != GetGameClientScreenRect(hwnd) || !VisibleArea(hwnd, area)) continue;
+            if (scores.Length != rows.Length)
+            {
+                SkillBlocked("遊戲公告遮住技能列，等待公告離開。");
+                continue;
+            }
+            if (lastBlock.Length != 0) RecordSkill("恢復辨識");
+            lastBlock = "";
+            hovering |= area.Contains(Cursor.Position);
+            SkillStatus(_test ? "測試辨識中，不送鍵" : $"已辨識 {scores.Count(v => v >= 90)} / {rows.Length} 個圖示");
+            // 每幀重建候選，依嘗試次數排序，已生效及移除的技能不會再送鍵。
+            var queue = new List<(DataGridViewRow Row, ushort Key)>();
             for (int i = 0; i < rows.Length; i++)
             {
                 var row = rows[i];
+                if (row.DataGridView != grid) continue;
                 var s = (Skill)row.Tag!;
+                if ((!_test && !EnabledSkill(row)) || s.Icon != icons[i]) continue;
+                if (!int.TryParse(row.Cells[4].Value?.ToString(), out int duration) || duration is < 1 or > 86400 ||
+                    icons[i].Width > area.Width || icons[i].Height > area.Height)
+                { row.Cells[5].Value = "請檢查秒數或重新校準"; continue; }
                 row.Cells[6].Value = scores[i] + "%";
                 if (scores[i] >= 90)
                 {
                     if ((s.Missing >= 2 || s.CheckAt != 0) && !s.Present)
-                        s.Expiry = Now + Convert.ToInt32(row.Cells[4].Value) * 1000L;
+                        s.Expiry = Now + duration * 1000L;
+                    if (s.CheckAt != 0)
+                    {
+                        RecordSkill($"{row.Cells[1].Value} 圖示已出現");
+                        s.ShowUntil = Now + 60000;
+                        s.LastCast = $"補放成功 {s.SentAt} → {DateTime.Now:HH:mm:ss.fff}";
+                        row.Cells[5].ToolTipText = $"送鍵 {s.SentAt}，第 {s.Attempts} 次，{s.LastCast}";
+                        SkillStatus($"{row.Cells[2].Value} 送鍵 {s.SentAt}，第 {s.Attempts} 次");
+                    }
                     s.Missing = s.Attempts = 0;
                     s.CheckAt = 0;
                     s.Failed = s.Acknowledged = false;
                     s.Present = true;
                     row.Cells[7].Value = "0";
-                    row.Cells[5].Value = s.Expiry > Now ? $"生效中 · 約 {(s.Expiry - Now)/1000} 秒" : "生效中";
+                    row.Cells[5].Value = s.LastCast.Length > 0 && Now < s.ShowUntil ? s.LastCast : s.Expiry > Now ? $"生效中 · 約 {(s.Expiry-Now)/1000} 秒" : "生效中";
                     continue;
                 }
-                if (++s.Missing < 2) { row.Cells[5].Value = "確認中"; continue; }
+                if (++s.Missing < (hovering ? 3 : 2)) { row.Cells[5].Value = "確認中"; continue; }
                 s.Present = false;
+                s.LastCast = "";
                 if (s.Failed) continue;
                 if (s.CheckAt > Now) { row.Cells[5].Value = "等待生效"; continue; }
                 if (s.CheckAt != 0)
@@ -276,8 +455,9 @@ public partial class Form1
                     row.Cells[7].Value = s.Attempts.ToString();
                     if (s.Attempts >= limit.Value)
                     {
+                        RecordSkill($"{row.Cells[1].Value} 已達失敗上限");
                         s.Failed = true;
-                        row.Cells[5].Value = "補放失敗 · 已停用";
+                        row.Cells[5].Value = "補放失敗 · 點此重試";
                         continue;
                     }
                 }
@@ -288,15 +468,50 @@ public partial class Form1
                     // 由共用警報處理，避免多個技能同時發聲。
                     continue;
                 }
-                if (Manual || _paused || Now < _skillUntil || _set3Cts != null) continue;
-                ushort key = KeyMap[(string)row.Cells[2].Value];
-                _skillUntil = Now + (int)verify.Value;
-                await SendKeyHardwareAsync(key, token, hwnd, skill: true);
+                if (!KeyMap.TryGetValue(row.Cells[2].Value?.ToString() ?? "",out ushort key))
+                { row.Cells[5].Value = "請指定按鍵"; continue; }
+                queue.Add((row,key));
+                row.Cells[5].Value = Manual ? "等待手動操作結束" : _paused ? "已暫停" :
+                    _set3Cts != null ? "等待 Set 3" : $"排隊第 {queue.Count} 位";
+            }
+            queued = queue.Count > 0;
+            bool casting = queued || rows.Any(r => r.DataGridView == grid && EnabledSkill(r) && r.Tag is Skill { CheckAt: > 0 });
+            if (!_test && currentTemplate == 1 && _cts != null && casting && !Manual && !_paused)
+            {
+                yieldAttackUntil = Now + Math.Max(3000, (int)scan.Value * 2 + 1000);
+                if (_attackDown)
+                {
+                    ReleaseAttack();
+                    resumeAttackAfterSkills = true;
+                    RecordSkill("放開 A，等待攻擊動作結束");
+                    _skillUntil = Now + 1800;
+                    continue; // 重新辨識後才決定要送的技能，避免使用舊畫面。
+                }
+            }
+            else yieldAttackUntil = 0;
+            if (queued && !Blocked && _set3Cts == null)
+            {
+                var (pending, pendingKey) = queue[0];
+                var s = (Skill)pending.Tag!;
+                _skillUntil = Now + (int)castGap.Value;
+                bool withAttack = currentTemplate == 1 && _cts != null && holdAttack.Checked;
+                var sent = DateTime.Now;
+                if (!await SendKeyHardwareAsync(pendingKey, token, hwnd, hold: withAttack ? 90 : 25, skillValid: () => _set3Cts == null && pending.DataGridView == grid && pending.Tag == s && EnabledSkill(pending)))
+                {
+                    _skillUntil = 0;
+                    continue;
+                }
                 token.ThrowIfCancellationRequested();
-                if (GetForegroundWindow() != hwnd || Manual || _paused) break;
+                if (pending.DataGridView != grid || !EnabledSkill(pending) || pending.Tag != s) continue;
                 s.Attempts++;
-                s.CheckAt = _skillUntil = Now + (int)verify.Value;
-                row.Cells[5].Value = "補放中";
+                RecordSkill($"{pending.Cells[1].Value} 送出 {pending.Cells[2].Value}，第 {s.Attempts} 次");
+                s.SentAt = sent.ToString("HH:mm:ss.fff");
+                // 長按攻擊時留足施法動畫時間，重試時再延長。
+                int gap = (int)castGap.Value;
+                if (withAttack) gap = Math.Max(gap, s.Attempts == 1 ? 1500 : 2000);
+                _skillUntil = Now + gap;
+                s.CheckAt = Now + (int)verify.Value;
+                pending.Cells[5].Value = "補放中";
             }
         }
     }

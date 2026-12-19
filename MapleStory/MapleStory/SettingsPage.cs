@@ -10,18 +10,19 @@ public partial class Form1
 
     private void BuildSettingsPage(Control page)
     {
-        Caption(page, "啟動選項", 24, 16, 400, true);
-        Put(page, startMp, 24, 63, 295);
-        Put(page, startSkills, 328, 63, 295);
-        Put(page, startHp, 634, 63, 300);
-        Caption(page, "下次啟動生效。技能補放、自動補血和補魔可能在切回遊戲時送鍵。F11 可停止全部。", 24, 109, 915);
-        Caption(page, "備份與換電腦", 24, 181, 410, true);
-        Caption(page, "匯出檔包含設定、HP 和 MP 校準及技能圖示。換電腦後請確認遊戲尺寸和介面縮放。", 24, 228, 915);
-        ActionButton(page, "立即儲存", 24, 289, 192, (_, _) => SaveSettings());
-        ActionButton(page, "匯出設定", 235, 289, 192, ExportSettings);
-        ActionButton(page, "匯入設定", 446, 289, 192, ImportSettings);
-        Put(page, saveStatus, 24, 348, 910, 60);
-        Caption(page, "本機位置    %LOCALAPPDATA%\\MapleStoryHelper\\settings.json", 24, 416, 900);
+        Caption(page, "啟動選項", 18, 10, 300, true);
+        Put(page, startHp, 18, 50, 310);
+        Put(page, startMp, 18, 86, 310);
+        Put(page, startSkills, 18, 122, 310);
+        lblWindowTitle.Text = "視窗關鍵字";
+        Put(page, lblWindowTitle, 18, 164, 105);
+        Put(page, txtWindowTitle, 126, 166, 190);
+        Caption(page, "所有角色設定與備份", 18, 220, 300, true);
+        ActionButton(page, "立即儲存", 18, 264, 298, (_, _) => SaveSettings());
+        ActionButton(page, "匯出設定", 18, 307, 145, ExportSettings);
+        ActionButton(page, "匯入設定", 171, 307, 145, ImportSettings);
+        Put(page, saveStatus, 18, 345, 300, 65);
+        Caption(page, @"本機位置    %LOCALAPPDATA%\MapleStoryHelper\settings.json", 18, 418, 900);
         Disposed += (_, _) => _saveTimer.Dispose();
     }
 
@@ -38,7 +39,7 @@ public partial class Form1
         grid.CellValueChanged += (_, e) =>
         {
             // 狀態、相似度與失敗計數是即時資料，不寫入設定檔。
-            if (e.RowIndex >= 0 && e.ColumnIndex is >= 0 and <= 4) ScheduleSave();
+            if (e.RowIndex >= 0 && e.ColumnIndex is >= 0 and <= 4 or 8) ScheduleSave();
         };
         grid.CurrentCellDirtyStateChanged += (_, _) =>
         {
@@ -66,17 +67,17 @@ public partial class Form1
         if (_loadFailed) return;
         if (startHp.Checked)
         {
-            if (_hp != null && hpKey.SelectedIndex >= 0) hpEnabled.Checked = true;
-            else hpStatus.Text = "請先校準 HP 並指定按鍵。";
+            if (hpKey.SelectedIndex >= 0) hpEnabled.Checked = true;
+            else hpStatus.Text = "請指定 HP 按鍵。";
         }
         if (startMp.Checked)
         {
-            if (_mpBarCalibrated) chkMpMonitor.Checked = true;
-            else lblMpStatus.Text = "尚未啟動 MP 監控，請先校準。";
+            if (cmbMpPotionKey.SelectedIndex >= 0) chkMpMonitor.Checked = true;
+            else lblMpStatus.Text = "請指定 MP 按鍵。";
         }
         if (startSkills.Checked)
         {
-            if (!_strip.IsEmpty && grid.Rows.Count > 0) monitor.Checked = true;
+            if (!_strip.IsEmpty && grid.Rows.Count > 0) StartSkills(false);
             else SkillStatus("尚未啟動技能監控，請先校準並新增圖示。");
         }
     }
@@ -97,7 +98,7 @@ public partial class Form1
         }
         using var dialog = new OpenFileDialog { Filter = "JSON 設定檔|*.json" };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        if (MessageBox.Show(this, "匯入將取代目前的設定、校準和技能清單。確定繼續？",
+        if (MessageBox.Show(this, "匯入將取代所有角色的設定、校準和技能清單。確定繼續？",
             "匯入設定", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         if (!HasActiveWork && !_set3CountdownTimer.Enabled && RestoreSettings(dialog.FileName) && SaveSettings())
             MessageBox.Show(this, "匯入完成。監控仍為關閉，啟動選項將在下次開啟助手時生效。");

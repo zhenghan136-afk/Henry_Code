@@ -6,68 +6,83 @@ public partial class Form1
     private Bar? _hp;
     private CancellationTokenSource? _hpCts;
     private readonly CheckBox hpEnabled = Toggle("啟用自動補血"), showHp = Toggle("顯示 HP", true),
-        startHp = Toggle("啟動助手時開啟 HP 監控"), hpWarn = Toggle("連續補血未回升時提醒", true);
+        startHp = Toggle("啟動助手時開啟 HP 監控"), hpWarn = Toggle("補血 3 次未回升時響鈴", true);
     private readonly NumericUpDown hpPercent = Number(50, 1, 100), hpPoll = Number(200,100,5000), hpCooldown = Number(500,100,10000);
-    private readonly ComboBox hpKey = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly ComboBox hpKey = new BindingCombo() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly Label hpStatus = new() { Text = "HP 尚未校準" };
     private readonly ProgressBar hpBar = new();
     private readonly Button hpCalibrate = new() { Text = "校準 HP 範圍" };
-    private bool _hpStale, _hpMuted;
+    private readonly Button scanBoth = new() { Text = "掃描遊戲視窗（HP + MP）" }, pickBoth = new() { Text = "一起框選 HP + MP" };
+    private readonly SupplyResult _hpResult = new(), _mpResult = new();
 
-    // HP 與 MP 共用同一頁、同一套欄位排列，左右對照設定；右側一欄是合併後的狀態浮窗。
-    private void BuildVitalsPage(Control page)
+    // 每次成功送鍵只等待一次有效讀值；失焦、遮蔽及截圖失敗不計次。
+    private sealed class SupplyResult
     {
-        const int width = 290;
+        private double? _before;
+        public int Failures { get; private set; }
+        public void Reset()
+        {
+            _before = null;
+            Failures = 0;
+        }
+        public void Sent(double percent) => _before = percent;
+        public bool Observe(double percent, int threshold)
+        {
+            if (percent >= threshold || (_before.HasValue && percent > _before.Value))
+            {
+                Reset();
+                return false;
+            }
+            if (!_before.HasValue) return false;
+            _before = null;
+            return ++Failures == 3;
+        }
+    }
+
+    private void BuildVitalsPage(Control home, Control page)
+    {
         hpKey.Items.AddRange(PotionKeyMap.Keys.Cast<object>().ToArray());
         chkMpMonitor.Text = "啟用自動補魔";
-
-        void Column(int x, string title, Color accent, CheckBox enabled, ProgressBar bar,
-            (string Caption, Control Input)[] fields, CheckBox warn, Button calibrate, Label status)
+        void Column(int x, CheckBox enabled, ProgressBar bar, Label reading, params Control[] inputs)
         {
-            Caption(page, title, x, 12, width, true).ForeColor = accent;
-            Put(page, enabled, x, 52, width);
-            Put(page, bar, x, 92, width, 20);
-            int y = 124;
-            foreach (var (caption, input) in fields)
+            Put(home, enabled, x, 5, 160);
+            Put(home, reading, x + 164, 5, 115);
+            Put(home, bar, x, 41, 274, 14);
+            string[] names = { "低於 (%)", "補給按鍵", "偵測間隔 (ms)", "補給冷卻 (ms)" };
+            for (int i = 0; i < inputs.Length; i++)
             {
-                Caption(page, caption, x, y, 138);
-                Put(page, input, x + 140, y + 2, width - 140);
-                y += 42;
+                Caption(home, names[i], x, 61 + 40*i, 125);
+                Put(home, inputs[i], x + 126, 63 + 40*i, 148);
             }
-            Put(page, warn, x, y + 2, width);
-            Put(page, calibrate, x, y + 42, width, 40);
-            Put(page, status, x, y + 88, width, 60);
         }
-
-        Column(20, "HP  ·  自動補血", Color.FromArgb(196, 36, 52), hpEnabled, hpBar,
-            new (string, Control)[] { ("補血低於 (%)", hpPercent), ("補血按鍵", hpKey), ("偵測間隔 (ms)", hpPoll), ("補血冷卻 (ms)", hpCooldown) },
-            hpWarn, hpCalibrate, hpStatus);
-        Column(335, "MP  ·  自動補魔", Blue, chkMpMonitor, mpBar,
-            new (string, Control)[] { ("補魔低於 (%)", numMpThreshold), ("補魔按鍵", cmbMpPotionKey), ("偵測間隔 (ms)", mpPoll), ("補魔冷卻 (ms)", mpCooldown) },
-            potionWarning, btnCalibrateMp, lblMpStatus);
+        Column(370, hpEnabled, homeHpBar, homeHpText, hpPercent, hpKey, hpPoll, hpCooldown);
+        Column(666, chkMpMonitor, homeMpBar, homeMpText, numMpThreshold, cmbMpPotionKey, mpPoll, mpCooldown);
+        Caption(page, "HP / MP 校準", 350, 10, 300, true);
+        Put(page, scanBoth, 350, 52, 290);
+        Put(page, pickBoth, 654, 52, 285);
+        Put(page, hpCalibrate, 350, 95, 290);
+        Put(page, btnCalibrateMp, 654, 95, 285);
+        Put(page, hpStatus, 350, 132, 290, 64);
+        Put(page, lblMpStatus, 654, 132, 285, 64);
+        Put(page, hpWarn, 350, 200, 290);
+        Put(page, potionWarning, 654, 200, 285);
+        Caption(page, "狀態浮窗", 350, 248, 250, true);
+        Put(page, showHp, 350, 288, 145);
+        Put(page, showMp, 500, 288, 145);
+        Put(page, chkOverlay, 654, 288, 285);
+        Put(page, lockOverlay, 350, 333, 290);
+        ActionButton(page, "重設浮窗位置", 654, 333, 285, (_, _) => ResetOverlayPosition());
+        Caption(page, "一起框選時請包含兩條完整白框。浮窗解鎖後可拖曳，位置自動儲存。", 350, 380, 595);
         hpCalibrate.Click += async (_, _) => await Calibrate(true);
         hpEnabled.CheckedChanged += async (_, _) => await ChangeMonitor(true);
-
-        const int ox = 650;
-        Caption(page, "狀態浮窗", ox, 12, width, true);
-        Put(page, showHp, ox, 52, width);
-        Put(page, showMp, ox, 92, width);
-        Put(page, chkOverlay, ox, 132, width);
-        Put(page, new Label { Text = "技能警報依「技能監控」頁的「浮動提醒」顯示在同一個浮窗。", ForeColor = Color.DimGray }, ox, 170, width, 48);
-        Put(page, lockOverlay, ox, 228, width, 40);
+        scanBoth.Click += async (_, _) => await CalibratePair(true);
+        pickBoth.Click += async (_, _) => await CalibratePair(false);
         lockOverlay.Click += (_, _) => ToggleOverlayLock();
-        ActionButton(page, "重設浮窗位置", ox, 276, width, (_, _) => ResetOverlayPosition());
-        Put(page, new Label
-        {
-            Text = "HP、MP、Set 3 倒數與警報合併在同一個浮窗，依啟用項目自動增減行數，格式為「目前 / 門檻」。" +
-                   "解鎖時可直接拖曳，位置自動儲存；鎖定後滑鼠點擊會穿透到遊戲。\n校準前請先補滿再框選紅色 / 藍色橫條。",
-            ForeColor = Color.DimGray
-        }, ox, 322, width, 130);
         RefreshOverlay();
     }
 
     // 先擷取遊戲畫面，再從使用者實際看到的同一幀取樣。
-    private async Task<(Bitmap Image, Rectangle Area, Size Client)?> SelectSnapshot(string title)
+    private async Task<(Bitmap Image, Rectangle Area, Size Client)?> SelectSnapshot(string title, bool whole = false, bool pair = false)
     {
         if (_selecting || _closing) return null;
         RefreshWindowKeyword();
@@ -84,11 +99,12 @@ public partial class Form1
             var bounds = GetGameClientScreenRect(hwnd);
             if (GetForegroundWindow() != hwnd || bounds.Width < 16 || bounds.Height < 16)
                 throw new InvalidOperationException("請先切回遊戲，確認視窗未最小化後再試。");
+            if (whole) return (CaptureStrip(bounds), new Rectangle(Point.Empty, bounds.Size), bounds.Size);
             using var snapshot = CaptureStrip(bounds);
             using var selector = new RegionSelectorForm(bounds, snapshot) { Text = title };
             if (selector.ShowDialog() != DialogResult.OK || _closing) return null;
             var area = selector.SelectedRectangle;
-            if (area.Width < 9 || area.Height < 2 || !new Rectangle(Point.Empty,snapshot.Size).Contains(area) || (long)area.Width*area.Height > 600000)
+            if (area.Width < 9 || area.Height < 2 || !new Rectangle(Point.Empty,snapshot.Size).Contains(area) || !pair && (long)area.Width*area.Height > 600000)
                 throw new InvalidOperationException("框選範圍無效，請在遊戲畫面內重新拖曳。");
             return (snapshot.Clone(area, snapshot.PixelFormat), area, bounds.Size);
         }
@@ -191,48 +207,71 @@ public partial class Form1
         var calibrate = hp ? hpCalibrate : btnCalibrateMp;
         var status = hp ? hpStatus : lblMpStatus;
         string name = hp ? "HP" : "MP";
-        Bar? bar = hp ? _hp : _mpBarCalibrated ? new Bar(_mpBarRelativeRect,_mpCalibratedClientSize,_mpRefHue,_mpRefSaturation) : null;
-        if (bar == null || !PotionKeyMap.TryGetValue(keyBox.Text,out ushort key))
+        if (!PotionKeyMap.TryGetValue(keyBox.Text,out ushort key))
         {
             toggle.Checked = false;
-            status.Text = bar == null ? $"請先校準 {name} 範圍。" : $"請選擇 {name} 藥水按鍵。";
+            status.Text = $"請選擇 {name} 藥水按鍵。";
             MessageBox.Show(status.Text);
             return;
         }
         RefreshWindowKeyword();
         using var cts = new CancellationTokenSource();
+        var result = hp ? _hpResult : _mpResult;
+        result.Reset();
         if (hp) _hpCts = cts; else _mpMonitorCts = cts;
-        keyBox.Enabled = threshold.Enabled = calibrate.Enabled = txtWindowTitle.Enabled = false;
+        scanBoth.Enabled = pickBoth.Enabled = calibrate.Enabled = txtWindowTitle.Enabled = false;
         string stopped = $"{name} 監控已停止";
         status.Text = $"{name} 等待量測";
-        try { await MonitorBar(hp, bar, key, (int)threshold.Value, cts.Token); }
+        try { await MonitorBar(hp, key, (int)threshold.Value, cts.Token); }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (Exception ex) { stopped += "：" + ex.Message; }
         finally
         {
-            if (hp) { _hpCts = null; _hpStale = _hpMuted = false; }
-            else { _mpMonitorCts = null; ResetPotion(); }
+            if (hp) _hpCts = null;
+            else _mpMonitorCts = null;
+            result.Reset();
+            scanBoth.Enabled = pickBoth.Enabled = _hpCts == null && _mpMonitorCts == null;
+            RefreshAlarm();
             RefreshOverlay();
             toggle.Checked = false;
-            toggle.Enabled = keyBox.Enabled = threshold.Enabled = calibrate.Enabled = true;
+            toggle.Enabled = calibrate.Enabled = true;
             txtWindowTitle.Enabled = !HasActiveWork;
             status.Text = stopped;
             FinishCloseIfIdle();
         }
     }
 
-    private async Task MonitorBar(bool hp, Bar bar, ushort key, int threshold, CancellationToken token)
+    private async Task MonitorBar(bool hp, ushort key, int threshold, CancellationToken token)
     {
         var status = hp ? hpStatus : lblMpStatus;
         var progress = hp ? hpBar : mpBar;
         string name = hp ? "HP" : "MP";
-        double previous = -1;
-        int unchanged = 0;
+        var result = hp ? _hpResult : _mpResult;
+        string last = "";
+        double? before = null;
+
+        string sentTime = "";
+        void Show(string message) => status.Text = message + last;
         while (true)
         {
             await Task.Delay((int)(hp ? hpPoll : mpPoll).Value,token);
-            if (_selecting || !IsGameWindowActive(out var hwnd)) { status.Text = $"{name} 等待量測"; continue; }
+            var binding = (hp ? hpKey : cmbMpPotionKey).Text;
+            if (!PotionKeyMap.TryGetValue(binding, out ushort nextKey)) return;
+            int nextThreshold = (int)(hp ? hpPercent : numMpThreshold).Value;
+            if (key != nextKey || threshold != nextThreshold) result.Reset();
+            key = nextKey;
+            threshold = nextThreshold;
+            if (_selecting || !IsGameWindowActive(out var hwnd)) { before = null; Show($"{name} 等待量測"); continue; }
             var bounds = GetGameClientScreenRect(hwnd);
+            var bar = SavedBar(hp);
+            if (bar == null || bounds.Size != bar.Client)
+            {
+                before = null;
+                result.Reset();
+                status.Text = $"{name} 等待辨識，請保持兩條白框可見";
+                await AutoScan(hwnd, bounds, token);
+                continue;
+            }
             var area = bar.Area;
             area.Offset(bounds.Location);
             if (bounds.Size != bar.Client || !bounds.Contains(area)) { status.Text = $"{name} 尺寸不符，請停止後重新校準"; continue; }
@@ -259,22 +298,19 @@ public partial class Form1
             token.ThrowIfCancellationRequested();
             if (_selecting || hwnd != GetForegroundWindow() || bounds != GetGameClientScreenRect(hwnd) || !VisibleArea(hwnd,area)) continue;
             progress.Value = (int)Math.Round(percent);
-            status.Text = $"目前 {name} {progress.Value}%";
-            if (percent >= threshold)
+            if (before.HasValue)
             {
-                if (hp) { previous = -1; unchanged = 0; _hpStale = _hpMuted = false; }
-                else ResetPotion();
-                continue;
+                last = $"\n{sentTime} 送鍵後 {before.Value:F1}% → {percent:F1}%";
+                before = null;
             }
-            await SendKeyHardwareAsync(key,token,hwnd);
-            if (hp)
-            {
-                if (percent > previous) { unchanged = 0; _hpMuted = false; }
-                else unchanged++;
-                _hpStale = unchanged >= 3;
-                previous = percent;
-            }
-            else CheckPotion(percent);
+            Show($"目前 {name} {progress.Value}%");
+            if (result.Observe(percent, threshold) && sound.Checked && (hp ? hpWarn : potionWarning).Checked) PlayWarning();
+            if (percent >= threshold) continue;
+            if (result.Failures > 0) Show($"目前 {name} {progress.Value}%  未回升 {result.Failures} 次");
+            if (!await SendKeyHardwareAsync(key,token,hwnd, supplyValid: () => binding == (hp ? hpKey : cmbMpPotionKey).Text && threshold == (hp ? hpPercent : numMpThreshold).Value)) continue;
+            result.Sent(percent);
+            before = percent;
+            sentTime = DateTime.Now.ToString("HH:mm:ss");
             await Task.Delay((int)(hp ? hpCooldown : mpCooldown).Value,token);
         }
     }
