@@ -90,12 +90,14 @@ public partial class Form1
         // 舊版 HP / MP 各自一個浮窗的位置與鎖定，只用於讀取舊設定檔，新版改存 Overlay*
         Point? MpPosition = null, Point? HpPosition = null, bool LockMp = false, bool LockHp = false,
         Point? OverlayPosition = null, bool? LockOverlay = null, Point? ZakumPosition = null, string ZakumKey = "F8",
-        string ProfileName = "預設", Dictionary<string, Preferences>? OtherProfiles = null);
+        string ProfileName = "預設", Dictionary<string, Preferences>? OtherProfiles = null,
+        Rectangle ExpArea = default, Size ExpClient = default, Point? ExpPosition = null);
     private static readonly string SettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MapleStoryHelper", "settings.json");
 
     private Dictionary<string, NumericUpDown> Numbers => new()
     {
+        ["expPeriod"] = expPeriod, ["expMinimum"] = expMinimum, ["expRate"] = expRate,
         ["attack"] = numSet1Interval, ["resume"] = resume, ["move"] = moveSeconds, ["stride"] = stride,
         ["moveWait"] = moveWait,
         ["mp"] = numMpThreshold, ["poll"] = mpPoll, ["cooldown"] = mpCooldown, ["scan"] = scan,
@@ -103,9 +105,10 @@ public partial class Form1
     };
     private Dictionary<string, CheckBox> Checks => new()
     {
+        ["expNotify"] = expNotify, ["expFloat"] = expFloat, ["gameExp"] = useGameExp, ["expAttackOnly"] = attackOnly,
         ["holdAttack"] = holdAttack, ["manual"] = manual, ["move"] = move, ["sound"] = sound, ["floating"] = floating, ["potionWarning"] = potionWarning,
         ["showMp"] = showMp, ["startMp"] = startMp, ["startSkills"] = startSkills,
-        ["showHp"] = showHp, ["startHp"] = startHp, ["hpWarn"] = hpWarn, ["showSet3"] = chkOverlay
+        ["showVitals"] = showVitals, ["showHp"] = showHp, ["startHp"] = startHp, ["hpWarn"] = hpWarn, ["showSet3"] = chkOverlay
     };
 
     private Preferences CaptureProfile()
@@ -124,7 +127,8 @@ public partial class Form1
             _mpCalibratedClientSize, _mpRefHue, _mpRefSaturation, icons,
             _hp, hpKey.SelectedItem as string,
             OverlayPosition: _overlayPosition, LockOverlay: _overlayLocked, ZakumPosition: _zakumPosition,
-            ZakumKey: zakumKey.Text, ProfileName: _profileName);
+            ZakumKey: zakumKey.Text, ProfileName: _profileName,
+            ExpArea: expArea, ExpClient: expClient, ExpPosition: expPosition);
     }
 
     private bool SaveSettings(string? path = null, bool automatic = false)
@@ -215,11 +219,26 @@ public partial class Form1
             cmbTemplate.SelectedIndex = Math.Clamp(data.Mode, 0, 2);
             direction.SelectedIndex = Math.Clamp(data.Order, 0, 1);
             cmbMpPotionKey.SelectedItem = data.Potion == "" ? null : data.Potion;
+            ResetExperience();
+            expFloat.Checked = false;
+            expWindow?.Dispose();
+            expWindow = null;
+            expPosition = data.ExpPosition;
+            expArea = data.ExpArea;
+            expClient = data.ExpClient;
+            expPeriod.Value = 120;
+            expMinimum.Value = 1;
+            expRate.Value = 2500;
+            expNotify.Checked = false;
+            attackOnly.Checked = true;
+            useGameExp.Checked = true;
+            showVitals.Checked = true;
             castGap.Value = 500;
             foreach (var (name, c) in Numbers)
                 if (data.Numbers.TryGetValue(name, out decimal value)) c.Value = Math.Clamp(value, c.Minimum, c.Maximum);
             foreach (var (name, c) in Checks)
                 if (data.Checks.TryGetValue(name, out bool value)) c.Checked = value;
+            RenderExperience();
             _strip = data.Strip;
             _client = data.Client;
             _mpBarRelativeRect = data.MpRect;

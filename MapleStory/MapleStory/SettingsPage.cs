@@ -2,8 +2,8 @@ namespace MapleStory;
 
 public partial class Form1
 {
-    private readonly CheckBox startMp = Toggle("啟動助手時開啟 MP 監控");
-    private readonly CheckBox startSkills = Toggle("啟動助手時開啟技能監控");
+    private readonly CheckBox startMp = Toggle("首次選取遊戲時開啟 MP 監控");
+    private readonly CheckBox startSkills = Toggle("首次選取遊戲時開啟技能監控");
     private readonly Label saveStatus = new() { Text = "變更設定後自動儲存", ForeColor = Color.SeaGreen };
     private readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 350 };
     private bool _loading, _watching, _loadFailed;
@@ -22,7 +22,9 @@ public partial class Form1
         ActionButton(page, "匯出設定", 18, 307, 145, ExportSettings);
         ActionButton(page, "匯入設定", 171, 307, 145, ImportSettings);
         Put(page, saveStatus, 18, 345, 300, 65);
-        Caption(page, @"本機位置    %LOCALAPPDATA%\MapleStoryHelper\settings.json", 18, 418, 900);
+        targetButton = ActionButton(page, "選取遊戲視窗", 18, 416, 298, (sender, _) => ChooseTarget((Button)sender!));
+        Caption(page, "啟動時自動選取唯一的 Artale 視窗。多開時請手動選取。", 350, 418, 595);
+        Disposed += (_, _) => _targetProcess?.Dispose();
         Disposed += (_, _) => _saveTimer.Dispose();
     }
 

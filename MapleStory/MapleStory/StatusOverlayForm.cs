@@ -35,6 +35,27 @@ namespace MapleStory
         private readonly Font _tagFont = new Font("Microsoft JhengHei UI", 10f, FontStyle.Bold);
         private OverlayRow[] _rows = Array.Empty<OverlayRow>();
         private bool _clickThrough;
+        private readonly CheckBox hpOption = new() { Text = "自動補血", TabStop = false };
+        private readonly CheckBox mpOption = new() { Text = "自動補魔", TabStop = false };
+        private int headerHeight;
+        public event Action<bool, bool>? SupplyChanged;
+        private bool canHp, canMp;
+
+        public void SyncSupply(bool hp, bool mp, bool allowHp, bool allowMp)
+        {
+            hpOption.Checked = hp;
+            mpOption.Checked = mp;
+            canHp = allowHp;
+            canMp = allowMp;
+            hpOption.Enabled = canHp && !_clickThrough;
+            mpOption.Enabled = canMp && !_clickThrough;
+        }
+
+        private void ChangeVitals(object? sender, EventArgs e)
+        {
+            if (!_clickThrough && sender is CheckBox { Enabled: true } option)
+                SupplyChanged?.Invoke(option == hpOption, option.Checked);
+        }
 
         public StatusOverlayForm()
         {
@@ -44,6 +65,14 @@ namespace MapleStory
             StartPosition = FormStartPosition.Manual;
             BackColor = Color.FromArgb(16, 22, 36);
             Opacity = 0.82;
+            foreach (var option in new[] { hpOption, mpOption })
+            {
+                option.Font = _tagFont;
+                option.ForeColor = Color.White;
+                option.Cursor = Cursors.Hand;
+                option.Click += ChangeVitals;
+                Controls.Add(option);
+            }
             DoubleBuffered = true;
             Text = string.Empty; // 標題留空，避免被主程式的視窗關鍵字搜尋誤判成遊戲視窗
         }
@@ -78,9 +107,15 @@ namespace MapleStory
                 textWidth = Math.Max(textWidth, TextRenderer.MeasureText(row.Text, _textFont).Width);
             }
             int lineHeight = TextRenderer.MeasureText("HP", _textFont).Height + (int)(8 * s);
+            bool vitals = rows.Any(r => r.Tag is "HP" or "MP");
+            headerHeight = vitals ? lineHeight + (int)(4*s) : 0;
+            hpOption.Visible = mpOption.Visible = vitals;
+            int half = (textWidth + tagWidth + gap*2 + accent)/2;
+            hpOption.SetBounds(pad, pad, half, lineHeight);
+            mpOption.SetBounds(pad + half, pad, half, lineHeight);
             // 只改大小不改左上角，拖好的位置不會因為行數增減而跑掉
             ClientSize = new Size(pad * 2 + accent + gap + tagWidth + gap + textWidth,
-                                  pad * 2 + lineHeight * Math.Max(1, _rows.Length));
+                                  headerHeight + pad * 2 + lineHeight * Math.Max(1, _rows.Length));
             Invalidate();
         }
 
@@ -97,7 +132,7 @@ namespace MapleStory
             for (int i = 0; i < _rows.Length; i++)
             {
                 var row = _rows[i];
-                int y = pad + i * lineHeight;
+                int y = headerHeight + pad + i * lineHeight;
                 using (var brush = new SolidBrush(row.Accent))
                     e.Graphics.FillRectangle(brush, pad, y + (int)(4 * s), accent, lineHeight - (int)(8 * s));
 
@@ -117,6 +152,8 @@ namespace MapleStory
             set
             {
                 _clickThrough = value;
+                hpOption.Enabled = canHp && !value;
+                mpOption.Enabled = canMp && !value;
                 Cursor = value ? Cursors.Default : Cursors.SizeAll;
                 if (!IsHandleCreated) return;
 
@@ -134,11 +171,14 @@ namespace MapleStory
 
         protected override void WndProc(ref Message m)
         {
-            // 解鎖時整個浮窗都當作標題列，直接拖曳即可移動；鎖定時穿透給下層視窗。
+            // Keep the checkbox strip interactive without activating the overlay.
+            if (m.Msg == 0x21) { m.Result = (IntPtr)3; return; } // WM_MOUSEACTIVATE, MA_NOACTIVATE
             const int WM_NCHITTEST = 0x84, HTCAPTION = 2, HTTRANSPARENT = -1;
             if (m.Msg == WM_NCHITTEST)
             {
-                m.Result = (IntPtr)(_clickThrough ? HTTRANSPARENT : HTCAPTION);
+                var pt = PointToClient(new Point(unchecked((int)m.LParam.ToInt64())));
+                bool overOption = headerHeight > 0 && (hpOption.Bounds.Contains(pt) || mpOption.Bounds.Contains(pt));
+                m.Result = (IntPtr)(_clickThrough ? HTTRANSPARENT : overOption ? 1 : HTCAPTION);
                 return;
             }
             base.WndProc(ref m);
