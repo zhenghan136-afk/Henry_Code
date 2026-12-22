@@ -13,6 +13,9 @@ public partial class Form1
     private ExpReading? pendingBaseline;
     private IntPtr sampleWindow;
     private const int ExpGapLimitMs = 60000;
+    // 低經驗提醒容許短暫讀不到 10 秒。有效讀值本來就相隔 1 秒，所以以 11 秒計。
+    private const int ExpAlertGapMs = 11000;
+    private long _attackBusyAt = -ExpAlertGapMs;
     private int sampleGeneration;
     private bool readingExp, retryExp;
     private string expReason = "";
@@ -34,14 +37,14 @@ public partial class Form1
         RenderExperience();
     }
 
-    private void InterruptExp(string reason)
+    private void InterruptExp(string reason, bool keepAlert = false)
     {
         sampleGeneration++;
         previousExp = null;
         pendingBaseline = null;
         expTimeRemainder = 0;
         retryExp = false;
-        exp.RestartAlert();
+        if (!keepAlert) exp.RestartAlert();
         nextSample = 0;
         expReason = reason;
     }
@@ -82,7 +85,7 @@ public partial class Form1
         // separately so the floating window never shows a stale current value.
         var saved = temporary ? previousExp ?? pendingBaseline : null;
         long remainder = expTimeRemainder;
-        InterruptExp(reason);
+        InterruptExp(reason, keepAlert: saved != null);
         pendingBaseline = saved;
         if (saved != null) expTimeRemainder = remainder;
         nextSample = Now + 1000;
@@ -101,6 +104,27 @@ public partial class Form1
             > current.Value + old.Value) return false;
         gain = (int)delta;
         return true;
+    }
+
+    // Set 1 仍在攻擊流程中：按著 A、剛放開，或正在自動補放技能、定時移動。
+    private bool AttackFlow(long now, long gap)
+    {
+        if (currentTemplate != 1 || _cts == null || Manual || _paused) return false;
+        if (_attackDown || YieldingAttack || _autoMove != null || now < _skillUntil) _attackBusyAt = now;
+        long grace = Math.Max(1200, (int)numSet1Interval.Value + 300);
+        // 讀值中斷期間（例如短暫失焦）A 也會放開，把這段間隔一併扣除。
+        return now - Math.Max(_attackBusyAt, _attackReleasedAt) <= grace + gap;
+    }
+
+    // 每 200 ms 檢查一次，避免一秒一次的取樣漏掉短暫的手動接管或停止。
+    private void WatchExpAlert()
+    {
+        bool wasLow = exp.Low;
+        bool stopped = attackOnly.Checked && (currentTemplate != 1 || _cts == null || Manual || _paused);
+        bool lost = (previousExp ?? pendingBaseline) != null && Now - lastSample > ExpAlertGapMs;
+        if (!stopped && !lost) return;
+        exp.RestartAlert();
+        if (wasLow) RenderExperience();
     }
 
     private void AcceptExp(ExpReading? reading, long now)
@@ -127,15 +151,16 @@ public partial class Form1
         }
         if (continuous)
         {
-            bool watching = !attackOnly.Checked || (currentTemplate == 1 && _cts != null && !Manual && !_paused &&
-                (_attackDown || now - _attackReleasedAt <= Math.Max(1200, (int)numSet1Interval.Value+300)));
+            bool watching = !attackOnly.Checked ||
+                AttackFlow(now, elapsed <= ExpAlertGapMs ? Math.Max(0, elapsed - 1000) : 0);
             // Keep the rolling windows on elapsed time, including short gaps.
             // A gain is credited once, at its first verified observation.
             long duration = elapsed + expTimeRemainder;
             int seconds = Math.Max(1, (int)((duration+500)/1000));
             expTimeRemainder = Math.Clamp(duration-seconds*1000L, -500, 499);
-            for (int s=1; s<seconds; s++) exp.Add(0,(int)expPeriod.Value,(int)expMinimum.Value,false);
-            if (seconds>1) exp.RestartAlert();
+            // 放在最後一筆之前補足時間。低於門檻的狀態不變，避免每次漏讀後重複響鈴。
+            exp.Skip(seconds-1);
+            if (elapsed > ExpAlertGapMs) exp.RestartAlert();
             if (exp.Add(gain,(int)expPeriod.Value,(int)expMinimum.Value,expNotify.Checked && watching) && sound.Checked)
                 PlayWarning();
             if (!watching) exp.RestartAlert();

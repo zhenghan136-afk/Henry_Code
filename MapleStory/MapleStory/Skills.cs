@@ -24,12 +24,14 @@ public partial class Form1
         skillHistory.Enqueue($"{DateTime.Now:HH:mm:ss.fff}  {text}");
     }
 
-    private void ShowSkillHistory()
+    private void ShowSkillHistory() => ShowHistory("本次技能紀錄", skillHistory);
+
+    private void ShowHistory(string title, Queue<string> history)
     {
-        using var dialog = new Form { Text = "本次技能紀錄", Width = 620, Height = 440,
+        using var dialog = new Form { Text = title, Width = 620, Height = 440,
             StartPosition = FormStartPosition.CenterParent, Font = Font };
         dialog.Controls.Add(new TextBox { Dock = DockStyle.Fill, ReadOnly = true, Multiline = true,
-            ScrollBars = ScrollBars.Vertical, Lines = skillHistory.Reverse().ToArray() });
+            ScrollBars = ScrollBars.Vertical, Lines = history.Reverse().ToArray() });
         dialog.ShowDialog(this);
     }
     private CancellationTokenSource? _skillCts;

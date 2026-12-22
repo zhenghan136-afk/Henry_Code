@@ -49,6 +49,8 @@ public partial class Form1
         int threshold = (int)(hp ? hpPercent : numMpThreshold).Value;
         if ((hp ? _hpCts : _mpMonitorCts) == null)
             return new OverlayRow(hp ? "HP" : "MP", $"未監控 · 門檻 {threshold}%", hp ? HpAccent : MpAccent, false);
+        if (!hp && _mpGuard.IsStopped)
+            return new OverlayRow("MP", "見底 · 已暫停補魔", MpAccent, true);
         int? current = VitalReading(hp);
         return new OverlayRow(hp ? "HP" : "MP", $"{(current?.ToString() ?? "--")}% / {threshold}%",
             hp ? HpAccent : MpAccent, current < threshold);

@@ -2,8 +2,8 @@ namespace MapleStory;
 
 public partial class Form1
 {
-    private readonly CheckBox startMp = Toggle("首次選取遊戲時開啟 MP 監控");
-    private readonly CheckBox startSkills = Toggle("首次選取遊戲時開啟技能監控");
+    private readonly CheckBox startMp = Toggle("按「開始」時開啟 MP 監控");
+    private readonly CheckBox startSkills = Toggle("按「開始」時開啟技能監控");
     private readonly Label saveStatus = new() { Text = "變更設定後自動儲存", ForeColor = Color.SeaGreen };
     private readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 350 };
     private bool _loading, _watching, _loadFailed;
@@ -64,24 +64,34 @@ public partial class Form1
         _saveTimer.Start();
     }
 
-    private void StartSelectedMonitors()
+    // 開啟已勾選的監控，回傳實際結果供狀態列顯示。已在執行的監控不受影響。
+    private string StartSelectedMonitors()
     {
-        if (_loadFailed) return;
+        if (_loadFailed) return "";
+        var on = new List<string>();
+        var off = new List<string>();
+        void Note(string name, bool running, string reason) => (running ? on : off).Add(running ? name : $"{name}（{reason}）");
         if (startHp.Checked)
         {
-            if (hpKey.SelectedIndex >= 0) hpEnabled.Checked = true;
+            bool key = hpKey.SelectedIndex >= 0;
+            if (key) hpEnabled.Checked = true;
             else hpStatus.Text = "請指定 HP 按鍵。";
+            Note("HP", _hpCts != null, key ? "無法啟動" : "未指定按鍵");
         }
         if (startMp.Checked)
         {
-            if (cmbMpPotionKey.SelectedIndex >= 0) chkMpMonitor.Checked = true;
+            bool key = cmbMpPotionKey.SelectedIndex >= 0;
+            if (key) chkMpMonitor.Checked = true;
             else lblMpStatus.Text = "請指定 MP 按鍵。";
+            Note("MP", _mpMonitorCts != null, key ? "無法啟動" : "未指定按鍵");
         }
         if (startSkills.Checked)
         {
-            if (!_strip.IsEmpty && grid.Rows.Count > 0) StartSkills(false);
-            else SkillStatus("尚未啟動技能監控，請先校準並新增圖示。");
+            if (_skillCts == null) StartSkills(false);
+            Note("技能", _skillCts != null, "請先掃描並勾選技能");
         }
+        return (on.Count > 0 ? "　已開啟 " + string.Join("、", on) : "") +
+            (off.Count > 0 ? "　未開啟 " + string.Join("、", off) : "");
     }
 
     private void ExportSettings(object? sender, EventArgs e)
@@ -100,9 +110,17 @@ public partial class Form1
         }
         using var dialog = new OpenFileDialog { Filter = "JSON 設定檔|*.json" };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        if (MessageBox.Show(this, "匯入將取代所有角色的設定、校準和技能清單。確定繼續？",
-            "匯入設定", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-        if (!HasActiveWork && !_set3CountdownTimer.Enabled && RestoreSettings(dialog.FileName) && SaveSettings())
-            MessageBox.Show(this, "匯入完成。監控仍為關閉，啟動選項將在下次開啟助手時生效。");
+        try
+        {
+            string? backup = ImportFrom(dialog.FileName, text => MessageBox.Show(this, text, "匯入設定",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes, SettingsPath);
+            if (backup != null) MessageBox.Show(this,
+                "匯入完成。監控仍為關閉，勾選的啟動選項會在按 Set 1／Set 2 的「開始」時生效。\n\n" +
+                $"原本的設定已備份，需要還原時請匯入這個檔案：\n{backup}");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "未匯入，原本的設定檔沒有變更。\n\n" + ex.Message, "匯入設定", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 }

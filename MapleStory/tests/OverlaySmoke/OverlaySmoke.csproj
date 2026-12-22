@@ -4,10 +4,10 @@
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>annotations</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="MapleStory">
-      <HintPath>../../MapleStory/bin/Release-Supply/MapleStory.dll</HintPath>
-    </Reference>
+    <Compile Include="../../MapleStory/*.cs" Exclude="../../MapleStory/Program.cs" />
+    <EmbeddedResource Include="../../MapleStory/Form1.resx" LogicalName="MapleStory.Form1.resources"/>
   </ItemGroup>
 </Project>

@@ -151,8 +151,7 @@ namespace MapleStory
             pulse.Start();
 
             RefreshWindowKeyword();
-            if (TrySelectArtale()) StartSelectedMonitors();
-            else SetStatus("請開啟 Artale 或手動選取視窗");
+            if (!TrySelectArtale()) SetStatus("請開啟 Artale 或手動選取視窗");
         }
 
         private void cmbTemplate_SelectedIndexChanged(object sender, EventArgs e)
@@ -338,9 +337,7 @@ namespace MapleStory
                     menu.Items.Add($"{name}  PID {pid}  ·  {title}", null, (_, _) =>
                     {
                         if (HasActiveWork || _set3CountdownTimer.Enabled) return;
-                        bool firstSelection = _targetProcess == null;
                         if (!BindTarget(hwnd, pid, started)) MessageBox.Show("無法確認視窗，請重新選取。");
-                        else if (firstSelection) StartSelectedMonitors();
                     });
                 }
                 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
@@ -495,9 +492,11 @@ namespace MapleStory
                 return;
             }
 
+            // 監控只在按「開始」時依勾選開啟。選取視窗、開始經驗統計都不會連帶啟動補藥。
+            string monitors = StartSelectedMonitors();
             _started = Now;
             _cycles = 0;
-            _lastAction = "準備中";
+            _lastAction = "準備中" + monitors;
             _moveRemaining = (long)moveSeconds.Value * 1000;
             _paused = false;
             _cts = new CancellationTokenSource();

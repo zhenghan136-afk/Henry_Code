@@ -15,6 +15,16 @@ internal sealed class ExpSession
     public bool Low { get; private set; }
     private long since;
     public void RestartAlert() { since = Seconds; Low = false; }
+    // 短暫讀不到的秒數照常計入時間，但不判斷門檻，等下一筆有效讀值再決定。
+    public void Skip(int seconds)
+    {
+        for (; seconds > 0; seconds--)
+        {
+            long total = Total;
+            Seconds++;
+            totals[Seconds % totals.Length] = total;
+        }
+    }
     public bool Add(int value, int period, int minimum, bool enabled)
     {
         long next = Total + value;
@@ -150,7 +160,7 @@ public partial class Form1
     {
         if (expWindow is { IsDisposed: false } && expFloat.Checked && !_closing)
             expWindow.Visible = !_selecting;
-        if (useGameExp.Checked) { if (expClock.IsRunning) SampleGameExp(); return; }
+        if (useGameExp.Checked) { if (expClock.IsRunning) { WatchExpAlert(); SampleGameExp(); } return; }
         if (!expClock.IsRunning || expClock.ElapsedMilliseconds / 1000 <= exp.Seconds) return;
         long end = expClock.ElapsedMilliseconds / 1000;
         while (exp.Seconds < end)
