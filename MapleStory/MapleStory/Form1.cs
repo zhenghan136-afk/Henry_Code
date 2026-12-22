@@ -1,3 +1,4 @@
+using Microsoft.Win32.SafeHandles;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -134,13 +135,6 @@ namespace MapleStory
                 MessageBox.Show("F11 熱鍵註冊失敗，可能被其他程式佔用了");
             }
 
-            // 註冊 F5 為 Set 3 的施放技能熱鍵，這樣選到 Set 3 時不用切回工具視窗按按鈕
-            bool castHotkeySuccess = RegisterHotKey(this.Handle, CAST_HOTKEY_ID, 0, VK_F5);
-            if (!castHotkeySuccess)
-            {
-                MessageBox.Show("F5 熱鍵註冊失敗，可能被其他程式佔用了");
-            }
-
             cmbTemplate.Items.AddRange(new object[] { "Set 1", "Set 2", "Set 3" });
             cmbTemplate.SelectedIndex = 0;
             btnStop.Enabled = false;
@@ -153,11 +147,11 @@ namespace MapleStory
             RestoreSettings();
             WatchSettings();
             Listen();
-            StartSelectedMonitors();
             RefreshDashboard();
             pulse.Start();
 
-            SetStatus("待機中");
+            RefreshWindowKeyword();
+            if (!TrySelectArtale()) SetStatus("請開啟 Artale 或手動選取視窗");
         }
 
         private void cmbTemplate_SelectedIndexChanged(object sender, EventArgs e)
@@ -170,6 +164,22 @@ namespace MapleStory
             UpdateAttackControls();
 
             bool isSet3 = currentTemplate == 3;
+            if (isSet3 && !_castRegistered)
+            {
+                _castRegistered = RegisterHotKey(Handle, CAST_HOTKEY_ID, 0x4000, VK_F5);
+                if (!_castRegistered) MessageBox.Show("F5 已被占用，請使用施放技能按鈕。");
+            }
+            else if (!isSet3 && _castRegistered)
+            {
+                UnregisterHotKey(Handle, CAST_HOTKEY_ID);
+                _castRegistered = false;
+            }
+            // 倒數到期會自動送出 A、F、X、C，切到其他模式後 F5 也無法重設，留著只會插進 Set 1 / Set 2。
+            if (!isSet3 && (_set3CountdownTimer.Enabled || _set3Cts != null))
+            {
+                _set3Cts?.Cancel();
+                StopSet3Countdown();
+            }
             btnCastSet3.Visible = isSet3;
             lblSet3Countdown.Visible = isSet3;
         }
@@ -189,13 +199,152 @@ namespace MapleStory
             hWnd = GetForegroundWindow();
             if (hWnd == IntPtr.Zero) return false;
 
-            // 本工具的標題「MapleStory 控制器」也含關鍵字，必須排除，
-            // 否則工具視窗在前景時會被誤判成遊戲視窗而照樣送出按鍵。
-            if (hWnd == this.Handle) return false;
+            // 同名視窗也必須與手動選取的視窗及程序相符。
+            if (hWnd != _targetHandle) return false;
 
             var sb = new StringBuilder(256);
             GetWindowText(hWnd, sb, sb.Capacity);
-            return sb.ToString().IndexOf(_targetWindowKeyword, StringComparison.OrdinalIgnoreCase) >= 0;
+            return sb.ToString().IndexOf(_targetWindowKeyword, StringComparison.OrdinalIgnoreCase) >= 0 && IsGameProcess(hWnd);
+        }
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        // 標題含關鍵字的不一定是遊戲：檔案總管開著 MapleStory 資料夾、編輯器開著專案、
+        // 瀏覽器開著攻略頁都會命中。排除本程式及常見的非遊戲程式，避免把按鍵送進去。
+        private static readonly HashSet<string> NonGameProcesses = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "explorer", "devenv", "Code", "rider64", "notepad", "notepad++",
+            "chrome", "msedge", "firefox", "opera", "brave", "vivaldi", "iexplore",
+            "WindowsTerminal", "cmd", "powershell", "pwsh", "conhost",
+            "claude", "Discord", "LINE", "Telegram", "OUTLOOK", "WINWORD", "EXCEL",
+        };
+        private bool _castRegistered;
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, uint pid);
+        [DllImport("kernel32.dll")]
+        private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
+
+        private SafeProcessHandle? _targetProcess;
+        private uint _targetPid;
+        private IntPtr _targetHandle;
+
+        private bool IsGameProcess(IntPtr hWnd)
+        {
+            if (hWnd != _targetHandle || _targetProcess is not { IsClosed: false, IsInvalid: false }) return false;
+            GetWindowThreadProcessId(hWnd, out uint pid);
+            // 只接受 WAIT_TIMEOUT（原程序仍存活），PID 被重用時舊控制代碼仍會失效。
+            return pid == _targetPid && WaitForSingleObject(_targetProcess, 0) == 258;
+        }
+
+        private bool TargetReady()
+        {
+            RefreshWindowKeyword();
+            if (FindGameWindow() != IntPtr.Zero) return true;
+            if (!HasActiveWork && !_set3CountdownTimer.Enabled && !expClock.IsRunning &&
+                !IsGameProcess(_targetHandle) && TrySelectArtale()) return true;
+            SetStatus("請還原遊戲，或至設定與備份選取遊戲視窗");
+            return false;
+        }
+
+        private Button targetButton = null!;
+
+        // Only auto-select a unique Artale window from the local Nexon client.
+        // Include minimized candidates when checking for ambiguity.
+        private bool TrySelectArtale()
+        {
+            var matches = new List<(IntPtr Window, uint Pid, DateTime Started)>();
+            bool inaccessible = false;
+            EnumWindows((window, unused) =>
+            {
+                if (!IsWindowVisible(window)) return true;
+                var text = new StringBuilder(256);
+                GetWindowText(window, text, text.Capacity);
+                string title = text.ToString();
+                if (!title.StartsWith("MapleStory Worlds-Artale", StringComparison.OrdinalIgnoreCase) ||
+                    !title.Contains(_targetWindowKeyword, StringComparison.OrdinalIgnoreCase)) return true;
+                GetWindowThreadProcessId(window, out uint pid);
+                try
+                {
+                    using var p = Process.GetProcessById((int)pid);
+                    if (p.ProcessName.Equals("msw", StringComparison.OrdinalIgnoreCase))
+                        matches.Add((window, pid, p.StartTime));
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                { inaccessible = true; }
+                return true;
+            }, IntPtr.Zero);
+            if (inaccessible || matches.Count != 1 || IsIconic(matches[0].Window)) return false;
+            var (hwnd, id, started) = matches[0];
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Nexon", "MapleStory Worlds", "msw.exe");
+            return BindTarget(hwnd, id, started, path);
+        }
+
+        private bool BindTarget(IntPtr hwnd, uint pid, DateTime started, string? expectedPath = null)
+        {
+            try
+            {
+                using var process = Process.GetProcessById((int)pid);
+                var selected = OpenProcess(0x00100000, false, pid);
+                try
+                {
+                    GetWindowThreadProcessId(hwnd, out uint current);
+                    if (current != pid || selected.IsInvalid || process.StartTime != started || process.HasExited ||
+                        (expectedPath != null && !string.Equals(process.MainModule?.FileName, expectedPath, StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidOperationException();
+                    string name = process.ProcessName;
+                    if (useGameExp.Checked && (_targetHandle != hwnd || !IsGameProcess(hwnd))) ResetExperience();
+                    targetButton.Text = $"已選取 PID {pid}（重選）";
+                    SetStatus($"已選取 {name}（PID {pid}）");
+                }
+                catch { selected.Dispose(); throw; }
+                _targetProcess?.Dispose();
+                _targetProcess = selected;
+                _targetPid = pid;
+                _targetHandle = hwnd;
+                if (useGameExp.Checked) RenderExperience();
+                return true;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            { return false; }
+        }
+
+        private void ChooseTarget(Button button)
+        {
+            if (HasActiveWork || _set3CountdownTimer.Enabled)
+            {
+                MessageBox.Show("請先按 F11 停止模式與監控，再選取遊戲視窗。");
+                return;
+            }
+            RefreshWindowKeyword();
+            var menu = new ContextMenuStrip();
+            menu.Closed += (_, _) => BeginInvoke(new Action(menu.Dispose));
+            EnumWindows((hwnd, _) =>
+            {
+                if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return true;
+                var title = new StringBuilder(256);
+                GetWindowText(hwnd, title, title.Capacity);
+                if (!title.ToString().Contains(_targetWindowKeyword, StringComparison.OrdinalIgnoreCase)) return true;
+                GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid == 0 || pid == Environment.ProcessId) return true;
+                try
+                {
+                    using var process = Process.GetProcessById((int)pid);
+                    string name = process.ProcessName;
+                    if (NonGameProcesses.Contains(name)) return true;
+                    var started = process.StartTime;
+                    menu.Items.Add($"{name}  PID {pid}  ·  {title}", null, (_, _) =>
+                    {
+                        if (HasActiveWork || _set3CountdownTimer.Enabled) return;
+                        if (!BindTarget(hwnd, pid, started)) MessageBox.Show("無法確認視窗，請重新選取。");
+                    });
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                return true;
+            }, IntPtr.Zero);
+            if (menu.Items.Count == 0) menu.Items.Add("找不到符合關鍵字的遊戲，請確認標題並還原視窗").Enabled = false;
+            menu.Show(button, 0, button.Height);
         }
 
         private void UpdateFocusStatus(bool isActive)
@@ -230,7 +379,7 @@ namespace MapleStory
             _statusOverlay?.Close(); // 浮動視窗不屬於主視窗，不主動關閉的話程式不會真正結束
             _zakumForm?.Close();
             UnregisterHotKey(this.Handle, STOP_HOTKEY_ID);
-            UnregisterHotKey(this.Handle, CAST_HOTKEY_ID);
+            if (_castRegistered) UnregisterHotKey(Handle, CAST_HOTKEY_ID);
             base.OnFormClosing(e);
         }
 
@@ -336,15 +485,18 @@ namespace MapleStory
         {
             if (_closing || _cts != null || _set3Cts != null) return;
 
+            if (!TargetReady()) return;
             if (currentTemplate == 3)
             {
                 MessageBox.Show("Set 3 請改用「施放技能」按鈕。");
                 return;
             }
 
+            // 監控只在按「開始」時依勾選開啟。選取視窗、開始經驗統計都不會連帶啟動補藥。
+            string monitors = StartSelectedMonitors();
             _started = Now;
             _cycles = 0;
-            _lastAction = "準備中";
+            _lastAction = "準備中" + monitors;
             _moveRemaining = (long)moveSeconds.Value * 1000;
             _paused = false;
             _cts = new CancellationTokenSource();
@@ -509,6 +661,8 @@ namespace MapleStory
 
         private void ExecuteEmergencyStop()
         {
+            _previewUntil = 0;
+            PauseExperience();
             ExecuteStop();
             StopSkills();
             chkMpMonitor.Checked = false;
@@ -565,7 +719,8 @@ namespace MapleStory
 
         private async Task CastSet3Async(bool isAuto)
         {
-            if (_closing || _set3Cts?.IsCancellationRequested == true) return;
+            if (_closing || currentTemplate != 3 || _set3Cts?.IsCancellationRequested == true) return;
+            if (!isAuto && !TargetReady()) return;
             if (_cts == null && _set3Cts == null) { _started = Now; _paused = false; _cycles = 0; _lastFocusState = true; }
             // 倒數從「按下 F5 的當下」起算，所以在技能序列開始前就先重新計時。
             // 手動施放會把自動模式解除（字轉回黑色），自動補放則維持紅字提醒。
@@ -634,6 +789,7 @@ namespace MapleStory
 
         private void Set3CountdownTimer_Tick(object? sender, EventArgs e)
         {
+            if (currentTemplate != 3 || !_set3CountdownTimer.Enabled) return;
             // 警示階段：每秒響一次提示音，最多維持 SET3_ALERT_SECONDS 秒。
             // 期間手動按 F5 會重新計時並解除警示；撐完都沒人理就自動補放一次。
             if (_set3AlertSecondsLeft > 0)
@@ -716,32 +872,14 @@ namespace MapleStory
 
         private IntPtr FindGameWindow()
         {
-            IntPtr found = IntPtr.Zero;
-            EnumWindows((hWnd, lParam) =>
-            {
-                if (!IsWindowVisible(hWnd)) return true;
-
-                // 【重要】排除本工具自己的視窗：標題「MapleStory 控制器」同樣包含關鍵字，
-                // 若不排除，校準時會把縮到最小的自己當成遊戲視窗，取到 0x0 的客戶區而崩潰。
-                if (hWnd == this.Handle) return true;
-                if (_statusOverlay != null && !_statusOverlay.IsDisposed && hWnd == _statusOverlay.Handle) return true;
-                if (_zakumForm != null && !_zakumForm.IsDisposed && hWnd == _zakumForm.Handle) return true;
-
-                // 最小化的視窗客戶區是 0x0，一樣不能拿來當擷取目標
-                if (IsIconic(hWnd)) return true;
-
-                var sb = new StringBuilder(256);
-                GetWindowText(hWnd, sb, sb.Capacity);
-                if (sb.Length > 0 && sb.ToString().IndexOf(_targetWindowKeyword, StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    GetClientRect(hWnd, out RECT rect);
-                    if (rect.Right - rect.Left <= 0 || rect.Bottom - rect.Top <= 0) return true;
-
-                    found = hWnd;
-                    return false;
-                }
-                return true;
-            }, IntPtr.Zero);
+            var found = _targetHandle;
+            if (found == IntPtr.Zero || !IsWindowVisible(found) || IsIconic(found) || !IsGameProcess(found))
+                return IntPtr.Zero;
+            var title = new StringBuilder(256);
+            GetWindowText(found, title, title.Capacity);
+            if (!title.ToString().Contains(_targetWindowKeyword, StringComparison.OrdinalIgnoreCase) ||
+                !GetClientRect(found, out RECT rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top)
+                return IntPtr.Zero;
             return found;
         }
 

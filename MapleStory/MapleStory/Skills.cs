@@ -24,12 +24,14 @@ public partial class Form1
         skillHistory.Enqueue($"{DateTime.Now:HH:mm:ss.fff}  {text}");
     }
 
-    private void ShowSkillHistory()
+    private void ShowSkillHistory() => ShowHistory("本次技能紀錄", skillHistory);
+
+    private void ShowHistory(string title, Queue<string> history)
     {
-        using var dialog = new Form { Text = "本次技能紀錄", Width = 620, Height = 440,
+        using var dialog = new Form { Text = title, Width = 620, Height = 440,
             StartPosition = FormStartPosition.CenterParent, Font = Font };
         dialog.Controls.Add(new TextBox { Dock = DockStyle.Fill, ReadOnly = true, Multiline = true,
-            ScrollBars = ScrollBars.Vertical, Lines = skillHistory.Reverse().ToArray() });
+            ScrollBars = ScrollBars.Vertical, Lines = history.Reverse().ToArray() });
         dialog.ShowDialog(this);
     }
     private CancellationTokenSource? _skillCts;
@@ -57,8 +59,8 @@ public partial class Form1
             else if (_skillCts == null && !_selecting) StartSkills(true);
             else SkillStatus("請先停止技能監控，再測試辨識。");
         });
-        Put(page, sound, 205, 6, 143);
-        Put(page, floating, 338, 6, 128);
+        Put(page, sound, 202, 6, 128);
+        Put(page, floating, 336, 6, 123);
         ActionButton(page, "施放紀錄", 465, 6, 125, (_, _) => ShowSkillHistory());
         acknowledge = ActionButton(page, "關閉本次警報", 600, 6, 158, (_, _) => ClearAlarm());
         retry = ActionButton(page, "重試失敗技能", 770, 6, 165, (_, _) =>
@@ -262,7 +264,7 @@ public partial class Form1
                 ResetSkill(row);
                 old.Dispose();
             }
-            else AddSkill(bmp, $"技能 {grid.Rows.Count + 1}", "A", false, 240);
+            else AddSkill(bmp, $"技能 {grid.Rows.Count + 1}", NoKey, false, 240);
             ScheduleSave();
             SkillStatus($"已擷取，共 {grid.Rows.Count} 個圖示。請設定快捷鍵並測試辨識。");
         }
@@ -284,6 +286,16 @@ public partial class Form1
 
     private void SkillBlocked(string reason)
     {
+        foreach (DataGridViewRow row in grid.Rows)
+        {
+            if (row.Tag is not Skill skill) continue;
+            skill.Missing = 0;
+            if (skill.CheckAt == 0) continue;
+            // 中斷期間無法驗證這一次施放，保留之前已確認的失敗。
+            skill.CheckAt = 0;
+            skill.Attempts = Math.Max(0, skill.Attempts - 1);
+            row.Cells[5].Value = "等待重新辨識";
+        }
         if (lastBlock != reason) RecordSkill(reason);
         lastBlock = reason;
         SkillStatus(reason);
@@ -321,7 +333,7 @@ public partial class Form1
 
     private async void StartSkills(bool test)
     {
-        if (_closing || _skillCts != null) return;
+        if (_closing || _skillCts != null || !TargetReady()) return;
         if (_strip.IsEmpty || !grid.Rows.Cast<DataGridViewRow>().Any(r => test || EnabledSkill(r)))
         {
             SkillStatus("請先掃描技能，勾選要監控的圖示。");
@@ -350,7 +362,7 @@ public partial class Form1
             await WatchSkills(cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { SkillStatus("技能監控已停止"); }
-        catch (Exception ex) { StopSkills(); SkillStatus(ex.Message); }
+        catch (Exception ex) { StopSkills(); SkillStatus("技能監控異常停止：" + ex.Message); RecordSkill(_skillMessage); if (sound.Checked && !test) PlayWarning(); }
         finally
         {
             RecordSkill("停止監控");
@@ -378,7 +390,7 @@ public partial class Form1
             if (queued && _skillUntil > Now)
                 delay = (int)Math.Min(delay, Math.Max(1, _skillUntil - Now));
             await Task.Delay(delay, token);
-            if (_selecting) continue;
+            if (_selecting) { SkillBlocked("正在框選"); continue; }
             if (!IsGameWindowActive(out var hwnd)) { SkillBlocked("等待遊戲視窗回到前景"); continue; }
             var bounds = GetGameClientScreenRect(hwnd);
             var area = SkillArea(bounds);
@@ -400,9 +412,10 @@ public partial class Form1
                     return icons.Select(i => frame.Score(i, token)).ToArray();
                 }, token);
             }
-            catch (System.ComponentModel.Win32Exception ex) { SkillStatus(ex.Message); continue; }
+            catch (System.ComponentModel.Win32Exception ex) { SkillBlocked(ex.Message); continue; }
             token.ThrowIfCancellationRequested();
-            if (_selecting || GetForegroundWindow() != hwnd || bounds != GetGameClientScreenRect(hwnd) || !VisibleArea(hwnd, area)) continue;
+            if (_selecting || GetForegroundWindow() != hwnd || bounds != GetGameClientScreenRect(hwnd) || !VisibleArea(hwnd, area))
+            { SkillBlocked("視窗或辨識區域已變更"); continue; }
             if (scores.Length != rows.Length)
             {
                 SkillBlocked("遊戲公告遮住技能列，等待公告離開。");
@@ -479,12 +492,17 @@ public partial class Form1
             if (!_test && currentTemplate == 1 && _cts != null && casting && !Manual && !_paused)
             {
                 yieldAttackUntil = Now + Math.Max(3000, (int)scan.Value * 2 + 1000);
-                if (_attackDown)
+                // 連按模式下 A 大多已放開，仍要等最後一次攻擊結束滿 1800 ms 才送技能。
+                ReleaseAttack();
+                long settled = AttackReadyAt(_attackReleasedAt);
+                if (settled > Now)
                 {
-                    ReleaseAttack();
-                    resumeAttackAfterSkills = true;
-                    RecordSkill("放開 A，等待攻擊動作結束");
-                    _skillUntil = Now + 1800;
+                    if (!resumeAttackAfterSkills)
+                    {
+                        resumeAttackAfterSkills = true;
+                        RecordSkill("暫停 A，等待攻擊動作結束");
+                    }
+                    _skillUntil = Math.Max(_skillUntil, settled);
                     continue; // 重新辨識後才決定要送的技能，避免使用舊畫面。
                 }
             }

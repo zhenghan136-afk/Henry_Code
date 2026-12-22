@@ -20,7 +20,12 @@ public partial class Form1
     [DllImport("user32.dll")]
     private static extern uint GetRawInputData(IntPtr input, uint command, out Packet packet, ref uint size, uint header);
 
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
     private readonly HashSet<(IntPtr, ushort, int)> _held = new();
+    // 每個按下中實體鍵的虛擬鍵碼，用來核對放鍵訊號是否遺失。
+    private readonly Dictionary<(IntPtr, ushort, int), ushort> _heldKeys = new();
     private long _resumeAt, _moveRemaining, _skillUntil, _started, _arrowResumeAt;
     private long _arrowReleasedAt;
     private string _lastArrowTiming = "";
@@ -48,7 +53,7 @@ public partial class Form1
     {
         uint size = (uint)Marshal.SizeOf<Packet>();
         if (GetRawInputData(input, 0x10000003, out var p, ref size, (uint)(8 + IntPtr.Size * 2)) != size ||
-            p.Type != 1 || p.Device == IntPtr.Zero || p.Key is 0x74 or 0x7A or 255) return;
+            p.Type != 1 || p.Device == IntPtr.Zero || p.Key is 0x7A or 255 || (p.Key == 0x74 && _castRegistered && (p.Flags & 1) == 0)) return;
         TrackPhysicalKey(p);
     }
 
@@ -69,8 +74,27 @@ public partial class Form1
             if (currentTemplate == 1 && _cts != null && !_paused && IsGameWindowActive(out _))
                 _arrowReleasedAt = released;
         }
-        if ((p.Flags & 1) == 0) _held.Add(key);
-        else if (_held.Remove(key) && _held.Count == 0) _resumeAt = Now + (int)resume.Value;
+        if ((p.Flags & 1) == 0) { _held.Add(key); _heldKeys[key] = p.Key; }
+        else
+        {
+            _heldKeys.Remove(key);
+            if (_held.Remove(key) && _held.Count == 0) _resumeAt = Now + (int)resume.Value;
+        }
+    }
+
+    // 鎖定畫面（Win+L）或 UAC 期間收不到放鍵訊號，手動接管會一直不解除。
+    // 由儀表板定時核對實際按鍵狀態，清掉已經放開的鍵。真的按住的鍵會由重複按下訊號重新加入。
+    private void PruneReleasedKeys()
+    {
+        if (_heldKeys.Count == 0) return;
+        long resumeAt = Now + (int)resume.Value;
+        foreach (var (key, vk) in _heldKeys.ToArray())
+        {
+            if ((GetAsyncKeyState(vk) & 0x8000) != 0) continue;
+            _heldKeys.Remove(key);
+            if (_arrows.Remove(key) && _arrows.Count == 0) _arrowResumeAt = resumeAt;
+            if (_held.Remove(key) && _held.Count == 0) _resumeAt = resumeAt;
+        }
     }
 
     private async Task<int> ModeDelay(int ms, CancellationToken token)

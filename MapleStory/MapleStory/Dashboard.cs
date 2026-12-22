@@ -79,6 +79,7 @@ public partial class Form1
         var home = Page("主控制台");
         var skills = Page("技能監控");
         var settings = Page("設定與備份");
+        BuildExperience(Page("經驗統計"));
         BuildVitalsPage(home, settings);
         BuildSettingsPage(settings);
         Caption(this, "MapleStory  助手", 22, 12, 198, true);
@@ -105,13 +106,13 @@ public partial class Form1
         Put(movement, moveStatus, 22, 144, 330);
         move.CheckedChanged += (_, _) => { if (!move.Checked) _autoMove?.Cancel(); };
         BuildZakum(home);
-        var flow = Put(home, new Panel { BackColor = Color.FromArgb(247, 250, 255) }, 365, 230, 584, 220);
-        Put(flow, step, 10, 5, 564, 36);
+        var flow = Put(home, new Panel { BackColor = Color.FromArgb(247, 250, 255) }, 365, 258, 584, 197);
+        Put(flow, step, 10, 2, 564, 31);
         step.BackColor = Mist;
         step.ForeColor = Blue;
-        Put(flow, detail, 16, 44, 556, 65);
-        Put(flow, summary, 16, 110, 556, 48);
-        Put(flow, tip, 16, 159, 556, 58);
+        Put(flow, detail, 16, 34, 556, 64);
+        Put(flow, summary, 16, 98, 556, 47);
+        Put(flow, tip, 16, 145, 556, 51);
         lblMpThreshold.Visible = lblMpPotionKey.Visible = false;
         Put(this, banner, 21, 581, 959, 38);
         banner.ForeColor = Color.Firebrick;
@@ -147,6 +148,7 @@ public partial class Form1
 
     private void RefreshDashboard()
     {
+        PruneReleasedKeys();
         bool running = _cts != null || _set3Cts != null;
         move.Visible = currentTemplate == 1;
         movement.Visible = move.Visible && move.Checked;

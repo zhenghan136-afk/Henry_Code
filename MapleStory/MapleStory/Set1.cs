@@ -7,6 +7,9 @@ public partial class Form1
     private readonly CheckBox holdAttack = Toggle("持續按住 A（取消則連按）");
     private const int AttackPressMs = 25;
     private bool _attackDown, _arrowInterrupted;
+    // 最後一次放開 A 的時間。連按模式下 A 大多處於放開狀態，技能補放要用它判斷攻擊動作是否結束。
+    private long _attackReleasedAt = -1800;
+    private static long AttackReadyAt(long releasedAt) => releasedAt + 1800;
 
     private void UpdateAttackControls()
     {
@@ -37,6 +40,7 @@ public partial class Form1
         if (!_attackDown) return;
         SendAttackEdge(false);
         _attackDown = false;
+        _attackReleasedAt = Now;
     }
 
     // A 只在按下時取得送鍵鎖，持續按住期間仍可獨立補給。
@@ -78,7 +82,7 @@ public partial class Form1
                     elapsed = 0;
                     _moveRemaining = (long)moveSeconds.Value * 1000;
                 }
-                if (!active || now < focusReadyAt || YieldingAttack || Blocked || _selecting || (_attackDown && hwnd != target))
+                if (!active || now < focusReadyAt || YieldingAttack || Blocked || _selecting || _set3Cts != null || (_attackDown && hwnd != target))
                 {
                     if (!active || _paused || _selecting) _arrowReleasedAt = 0;
                     ReleaseAttack();

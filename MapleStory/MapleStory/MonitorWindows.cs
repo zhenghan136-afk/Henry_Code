@@ -8,6 +8,7 @@ public partial class Form1
     private static extern bool SetForegroundWindow(IntPtr hwnd);
 
     // HP、MP、Set 3 倒數與警報合併成同一個浮窗，只需要調整一次位置、鎖定一次。
+    private readonly CheckBox showVitals = Toggle("顯示 HP／MP 浮窗", true);
     private readonly CheckBox showMp = Toggle("顯示 MP", true);
     private StatusOverlayForm? _statusOverlay;
     private Point? _overlayPosition;
@@ -46,20 +47,39 @@ public partial class Form1
     private OverlayRow VitalRow(bool hp)
     {
         int threshold = (int)(hp ? hpPercent : numMpThreshold).Value;
+        if ((hp ? _hpCts : _mpMonitorCts) == null)
+            return new OverlayRow(hp ? "HP" : "MP", $"未監控 · 門檻 {threshold}%", hp ? HpAccent : MpAccent, false);
+        if (!hp && _mpGuard.IsStopped)
+            return new OverlayRow("MP", "見底 · 已暫停補魔", MpAccent, true);
         int? current = VitalReading(hp);
         return new OverlayRow(hp ? "HP" : "MP", $"{(current?.ToString() ?? "--")}% / {threshold}%",
             hp ? HpAccent : MpAccent, current < threshold);
     }
 
+    private long _previewUntil;
+    private readonly Button previewOverlay = new() { Text = "預覽浮窗（15 秒）" };
+
+    private void ToggleOverlayPreview()
+    {
+        _previewUntil = _previewUntil > Now ? 0 : Now + 15000;
+        RefreshOverlay();
+    }
+
     private void RefreshOverlay()
     {
-        lockOverlay.Text = _overlayLocked ? "解鎖浮窗以拖曳" : "鎖定浮窗（點擊穿透）";
+        lockOverlay.Text = _overlayLocked ? "解鎖浮窗以勾選或拖曳" : "鎖定浮窗（點擊穿透）";
+        bool preview = _previewUntil > Now;
+        previewOverlay.Text = preview ? "結束預覽" : "預覽浮窗（15 秒）";
         var rows = new List<OverlayRow>();
         // 框選畫面時一律隱藏，避免浮窗被拍進校準快照
         if (!_closing && !_selecting)
         {
-            if (_hpCts != null && showHp.Checked) rows.Add(VitalRow(true));
-            if (_mpMonitorCts != null && showMp.Checked) rows.Add(VitalRow(false));
+            if (preview)
+                rows.Add(new OverlayRow("預覽", "模擬數值 · 不會觸發補給", Set3Accent, false));
+            if (preview && _hpCts == null) rows.Add(new OverlayRow("HP", "85%（模擬）", HpAccent, false));
+            if (preview && _mpMonitorCts == null) rows.Add(new OverlayRow("MP", "60%（模擬）", MpAccent, false));
+            if (showVitals.Checked && showHp.Checked && (!preview || _hpCts != null)) rows.Add(VitalRow(true));
+            if (showVitals.Checked && showMp.Checked && (!preview || _mpMonitorCts != null)) rows.Add(VitalRow(false));
             if (chkOverlay.Checked && (currentTemplate == 3 || _set3CountdownTimer.Enabled))
                 rows.Add(new OverlayRow("Set 3", _set3OverlayText, Set3Accent, _set3OverlayHighlight));
             if (_alertText != null && floating.Checked)
@@ -73,6 +93,14 @@ public partial class Form1
         if (_statusOverlay == null || _statusOverlay.IsDisposed)
         {
             var overlay = new StatusOverlayForm();
+            overlay.SupplyChanged += (hp, enabled) =>
+            {
+                var monitor = hp ? hpEnabled : chkMpMonitor;
+                if (!_closing && !_selecting && !_overlayLocked && monitor.Enabled &&
+                    (!enabled || Now >= _previewUntil))
+                    monitor.Checked = enabled;
+                RefreshOverlay();
+            };
             overlay.SetRows(rows);
             var size = overlay.Size;
             overlay.Location = _overlayPosition is Point pos && Screen.AllScreens.Any(s => s.WorkingArea.Contains(new Rectangle(pos, size)))
@@ -84,6 +112,9 @@ public partial class Form1
             };
             _statusOverlay = overlay;
         }
+        _statusOverlay.SyncSupply(hpEnabled.Checked, chkMpMonitor.Checked,
+            hpEnabled.Enabled && (!preview || hpEnabled.Checked),
+            chkMpMonitor.Enabled && (!preview || chkMpMonitor.Checked));
         _statusOverlay.SetRows(rows);
         if (_statusOverlay.ClickThrough != _overlayLocked) _statusOverlay.ClickThrough = _overlayLocked;
         if (!_statusOverlay.Visible) _statusOverlay.Show();
