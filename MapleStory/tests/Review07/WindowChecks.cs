@@ -18,6 +18,10 @@ public partial class Form1
         Check(SelectProblem(0, false, true, false).Contains("關鍵字"), "關鍵字不符時提示修正");
         Check(SelectProblem(0, true, false, false) == NoAccess, "讀不到程序時提示權限");
         Check(SelectProblem(0, false, false, false).Contains("找不到"), "沒開遊戲時提示開啟");
+        Check(NoAccess.Contains("系統管理員") != Environment.IsPrivilegedProcess, "已是系統管理員時不再叫人用系統管理員開啟");
+        Check(IsArtalePath(@"D:\Users\Other\AppData\Local\Nexon\MapleStory Worlds\MSW.exe"), "其他帳號或磁碟的 Nexon 路徑可接受");
+        Check(!IsArtalePath(@"C:\Temp\msw.exe") && !IsArtalePath(@"C:\Fake-Nexon\MapleStory Worlds\msw.exe"), "其他位置的同名程式不自動選取");
+        Check(string.Equals(ProcessPath((uint)Environment.ProcessId), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase), "低權限可讀到程式路徑");
 
         using var form = new Form1();
         form._loading = true;

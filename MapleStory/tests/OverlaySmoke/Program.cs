@@ -48,7 +48,7 @@ internal static class Program
         dummy.Show();
         using var self = System.Diagnostics.Process.GetCurrentProcess();
         if (!(bool)typeof(Form1).GetMethod("BindTarget",flags)!.Invoke(form,
-            new object[]{dummy.Handle,(uint)self.Id,self.StartTime,null})!) throw new Exception("dummy target");
+            new object[]{dummy.Handle,(uint)self.Id,self.StartTime,false})!) throw new Exception("dummy target");
         ((ComboBox)Get("hpKey")).SelectedItem="Insert";
         var mpKey=(ComboBox)Get("cmbMpPotionKey");
         mpKey.Items.Add("Page Down");
