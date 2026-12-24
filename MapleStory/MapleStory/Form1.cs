@@ -223,6 +223,8 @@ namespace MapleStory
         private bool _castRegistered;
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, uint pid);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool QueryFullProcessImageName(SafeProcessHandle process, uint flags, StringBuilder path, ref uint size);
         [DllImport("kernel32.dll")]
         private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
 
@@ -262,7 +264,24 @@ namespace MapleStory
         }
 
         private string _selectProblem = "";
-        private const string NoAccess = "權限不足，請用系統管理員身分開啟助手";
+        // 已是系統管理員時再叫人用系統管理員開啟沒有意義，改為引導手動選取。
+        private static string NoAccess => Environment.IsPrivilegedProcess
+            ? "無法讀取遊戲程序，請手動選取視窗" : "權限不足，請用系統管理員身分開啟助手";
+
+        // MainModule 需要讀取遊戲記憶體的權限，受保護的程序連系統管理員也會被拒絕。這裡只查路徑。
+        private static string ProcessPath(uint pid)
+        {
+            using var process = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+            var path = new StringBuilder(1024);
+            uint size = (uint)path.Capacity;
+            if (process.IsInvalid || !QueryFullProcessImageName(process, 0, path, ref size))
+                throw new System.ComponentModel.Win32Exception();
+            return path.ToString();
+        }
+
+        // 用別的帳號以系統管理員執行時，LocalAppData 會指向該帳號，所以只比對 Nexon 安裝路徑的結尾。
+        private static bool IsArtalePath(string path) =>
+            path.EndsWith(@"\Nexon\MapleStory Worlds\msw.exe", StringComparison.OrdinalIgnoreCase);
 
         private static string SelectProblem(int found, bool inaccessible, bool wrongKeyword, bool minimized) =>
             inaccessible ? NoAccess :
@@ -313,12 +332,10 @@ namespace MapleStory
             _selectProblem = SelectProblem(matches.Count, inaccessible, wrongKeyword, matches.Count == 1 && IsIconic(matches[0].Window));
             if (_selectProblem != "") return false;
             var (hwnd, id, started) = matches[0];
-            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Nexon", "MapleStory Worlds", "msw.exe");
-            return BindTarget(hwnd, id, started, path);
+            return BindTarget(hwnd, id, started, checkPath: true);
         }
 
-        private bool BindTarget(IntPtr hwnd, uint pid, DateTime started, string? expectedPath = null)
+        private bool BindTarget(IntPtr hwnd, uint pid, DateTime started, bool checkPath = false)
         {
             try
             {
@@ -328,7 +345,7 @@ namespace MapleStory
                 {
                     GetWindowThreadProcessId(hwnd, out uint current);
                     if (current != pid || selected.IsInvalid || process.StartTime != started || process.HasExited ||
-                        (expectedPath != null && !string.Equals(process.MainModule?.FileName, expectedPath, StringComparison.OrdinalIgnoreCase)))
+                        (checkPath && !IsArtalePath(ProcessPath(pid))))
                         throw new InvalidOperationException();
                     string name = process.ProcessName;
                     if (useGameExp.Checked && (_targetHandle != hwnd || !IsGameProcess(hwnd))) ResetExperience();
@@ -345,7 +362,8 @@ namespace MapleStory
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
             {
-                _selectProblem = ex is System.ComponentModel.Win32Exception ? NoAccess : "無法確認遊戲程序，請手動選取視窗";
+                _selectProblem = ex is System.ComponentModel.Win32Exception denied
+                    ? $"{NoAccess}（錯誤 {denied.NativeErrorCode}）" : "無法確認遊戲程序，請手動選取視窗";
                 return false;
             }
         }
