@@ -10,6 +10,31 @@ public partial class Form1
         typeof(Control).GetMethod(handler, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
             .Invoke(target, new object[] { new MouseEventArgs(MouseButtons.Left, 1, at.X, at.Y, 0) });
 
+    internal static void CheckTargetProblem()
+    {
+        Check(SelectProblem(1, false, false, false) == "", "只有一個 Artale 時可選取");
+        Check(SelectProblem(1, false, false, true).Contains("最小化"), "最小化時提示還原");
+        Check(SelectProblem(2, false, false, false).Contains("多個"), "多開時提示手動選取");
+        Check(SelectProblem(0, false, true, false).Contains("關鍵字"), "關鍵字不符時提示修正");
+        Check(SelectProblem(0, true, false, false) == NoAccess, "讀不到程序時提示權限");
+        Check(SelectProblem(0, false, false, false).Contains("找不到"), "沒開遊戲時提示開啟");
+
+        using var form = new Form1();
+        form._loading = true;
+        form._saveTimer.Stop();
+        // 用不會符合的關鍵字，讓結果不受這台電腦是否開著遊戲影響。
+        form.txtWindowTitle.Text = "Review07-NoSuchWindow";
+        string message = "";
+        try { form.SelectSnapshot("測試").GetAwaiter().GetResult(); }
+        catch (InvalidOperationException ex) { message = ex.Message; }
+        Check(message.Contains("找不到 Artale") || message.Contains("關鍵字"), "框選前會重新尋找，失敗時說明原因");
+        form.WatchTarget();
+        Check(form._targetHandle == IntPtr.Zero && !form.HasActiveWork, "找不到時不選取，也不啟動監控");
+        form.expClock.Start();
+        Check(form.TargetProblem().Contains("F11"), "統計進行中提示先停止");
+        form.expClock.Stop();
+    }
+
     internal static void CheckExpWindow()
     {
         using var form = new Form1();

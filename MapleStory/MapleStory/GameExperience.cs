@@ -52,7 +52,7 @@ public partial class Form1
 
     private async Task SelectExp()
     {
-        if (!TargetReady()) { expStatus.Text = "請還原遊戲或按「選取視窗」"; return; }
+        if (!TargetReady()) { expStatus.Text = TargetProblem(); return; }
         PauseExperience();
         expWindow?.Hide();
         try

@@ -160,9 +160,8 @@ public partial class Form1
     {
         if (_strip.IsEmpty) { SkillStatus("請先框選完整技能列。"); return; }
         if (HasActiveWork || _set3CountdownTimer.Enabled) { SkillStatus("請先停止模式和監控再擷取。"); return; }
-        RefreshWindowKeyword();
+        if (!TargetReady()) { SkillStatus(TargetProblem() + "。"); return; }
         var hwnd = FindGameWindow();
-        if (hwnd == IntPtr.Zero) { SkillStatus("找不到遊戲視窗。"); return; }
         _selecting = true;
         editTools.Enabled = testSkills.Enabled = false;
         var previous = WindowState;
