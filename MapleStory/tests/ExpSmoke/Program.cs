@@ -212,7 +212,8 @@ internal static class ExpSmoke
             mini.GetType().GetMethod("WndProc",flags)!.Invoke(mini,argsHit);
             return (int)((Message)argsHit[0]).Result;
         }
-        if (Hit(new Point(restart.Left+5,restart.Top+5))!=1 || Hit(new Point(30,30))!=2)
+        // 整個浮窗都由程式接收滑鼠（1 = HTCLIENT），拖曳行為由 Review07 的 CheckExpWindow 驗證。
+        if (Hit(new Point(restart.Left+5,restart.Top+5))!=1 || Hit(new Point(30,30))!=1)
             throw new Exception("floating button or drag area");
         restart.PerformClick();
         if (Get<ExpSession>("exp").Total!=0 || !Get<System.Diagnostics.Stopwatch>("expClock").IsRunning) throw new Exception("restart");

@@ -15,6 +15,7 @@ internal static class Review07
         Form1.CheckAlerts();
         Form1.CheckMonitorStart();
         Form1.CheckImport();
+        Form1.CheckExpWindow();
         Console.WriteLine("ALL PASS");
     }
 }

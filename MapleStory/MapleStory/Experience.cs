@@ -199,91 +199,17 @@ public partial class Form1
         if (!expFloat.Checked || _closing) { expWindow?.Hide(); return; }
         if (expWindow == null || expWindow.IsDisposed)
         {
-            expWindow = new ExpWindow(RestartExperience);
+            expWindow = new ExpWindow(RestartExperience, expZoom);
             expWindow.SetReading(live, previousExp, retryExp);
             expWindow.Place(Screen.FromControl(this).WorkingArea);
             if (expPosition is Point p && Screen.AllScreens.Any(s=>s.WorkingArea.Contains(new Rectangle(p,expWindow.Size))))
                 expWindow.Location = p;
             expWindow.LocationChanged += (_,_) => { expPosition = expWindow.Location; ScheduleSave(); };
+            expWindow.ZoomChanged += (_, _) => { expZoom = expWindow.Zoom; ScheduleSave(); };
             expWindow.FormClosed += (_, _) => expFloat.Checked = false;
         }
         expWindow.UpdateData(values, percent, exp.Low ? "低於門檻" : live && expClock.IsRunning && previousExp == null ? "等待讀值" : state, exp.Low, live);
         expWindow.SetReading(live, previousExp, retryExp);
         if (!_selecting && !expWindow.Visible) expWindow.Show();
-    }
-
-    private sealed class ExpWindow : Form
-    {
-        private readonly Label[] numbers = new Label[4];
-        private readonly Label note = new(), fill = new(), reading = new();
-        private readonly Panel track = new();
-        protected override bool ShowWithoutActivation => true;
-        protected override CreateParams CreateParams
-        {
-            get { var p = base.CreateParams; p.ExStyle |= 0x08000080; return p; }
-        }
-        private readonly Button restart;
-        public void ShowTargetError() => reading.Text = "請先選取遊戲，已保留統計";
-
-        public ExpWindow(EventHandler onRestart)
-        {
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
-            TopMost = true;
-            StartPosition = FormStartPosition.Manual;
-            BackColor = Color.FromArgb(30, 31, 44);
-            ForeColor = Color.White;
-            Font = new Font("Microsoft JhengHei UI", 10.5f);
-            AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size(330, 192);
-            string[] labels = ["統計時間", "EXP／分", "預估 10 分", "近 10 分累積"];
-            for (int i = 0; i < 4; i++)
-            {
-                Caption(this, labels[i], 18, 7 + i * 31, 110);
-                var n = numbers[i] = Put(this, new Label(), 130, 7 + i * 31, 182);
-                n.TextAlign = ContentAlignment.MiddleRight;
-                n.ForeColor = ExpBlue;
-            }
-            Put(this, track, 18, 139, 294, 8);
-            track.BackColor = Color.FromArgb(59, 60, 77);
-            Put(track, fill, 0, 0, 0, 8);
-            fill.BackColor = Color.Turquoise;
-            Put(this, note, 18, 153, 202);
-            note.TextAlign = ContentAlignment.MiddleLeft;
-            restart = ActionButton(this, "重新計算", 222, 155, 90, onRestart);
-            restart.Height = 30;
-            restart.TabStop = false;
-            restart.BackColor = Color.FromArgb(25, 94, 156);
-            restart.ForeColor = Color.White;
-            Put(this, reading, 8, 187, 314, 32);
-            reading.TextAlign = ContentAlignment.MiddleCenter;
-            Scale(new SizeF(DeviceDpi / 96f, DeviceDpi / 96f));
-        }
-        public void SetReading(bool live, ExpReading? sample, bool retry)
-        {
-            reading.Text = retry ? "讀值待確認" : sample?.ToString() ?? "等待有效讀值";
-            reading.Visible = live;
-            ClientSize = new Size(ClientSize.Width, (int)((live ? 225 : 192) * DeviceDpi / 96f));
-        }
-        public void Place(Rectangle area) => Location = new Point(area.Right - Width - 24, area.Top + 60);
-        public void UpdateData(string[] values, int percent, string state, bool low, bool live)
-        {
-            int[] order = [1, 0, 4, 3];
-            for (int i = 0; i < 4; i++) numbers[i].Text = values[order[i]];
-            fill.Width = track.Width * percent / 100;
-            note.Text = $"{(live ? "遊戲" : "模擬")} · {state}　取樣 {percent}%";
-            note.ForeColor = low ? Color.OrangeRed : Color.LightSteelBlue;
-        }
-        protected override void WndProc(ref Message m)
-        {
-            if (m.Msg == 0x21) { m.Result = (IntPtr)3; return; } // MA_NOACTIVATE
-            if (m.Msg == 0x84)
-            {
-                var point = PointToClient(new Point(unchecked((int)m.LParam.ToInt64())));
-                m.Result = (IntPtr)(restart != null && restart.Bounds.Contains(point) ? 1 : 2);
-                return;
-            }
-            base.WndProc(ref m);
-        }
     }
 }
