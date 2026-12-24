@@ -91,7 +91,7 @@ public partial class Form1
         Point? MpPosition = null, Point? HpPosition = null, bool LockMp = false, bool LockHp = false,
         Point? OverlayPosition = null, bool? LockOverlay = null, Point? ZakumPosition = null, string ZakumKey = "F8",
         string ProfileName = "預設", Dictionary<string, Preferences>? OtherProfiles = null,
-        Rectangle ExpArea = default, Size ExpClient = default, Point? ExpPosition = null);
+        Rectangle ExpArea = default, Size ExpClient = default, Point? ExpPosition = null, int ExpZoom = 100);
     private static readonly string SettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MapleStoryHelper", "settings.json");
 
@@ -128,7 +128,7 @@ public partial class Form1
             _hp, hpKey.SelectedItem as string,
             OverlayPosition: _overlayPosition, LockOverlay: _overlayLocked, ZakumPosition: _zakumPosition,
             ZakumKey: zakumKey.Text, ProfileName: _profileName,
-            ExpArea: expArea, ExpClient: expClient, ExpPosition: expPosition);
+            ExpArea: expArea, ExpClient: expClient, ExpPosition: expPosition, ExpZoom: expZoom);
     }
 
     private bool SaveSettings(string? path = null, bool automatic = false)
@@ -213,6 +213,7 @@ public partial class Form1
             expWindow?.Dispose();
             expWindow = null;
             expPosition = data.ExpPosition;
+            expZoom = Math.Clamp(data.ExpZoom, ExpWindow.MinZoom, ExpWindow.MaxZoom);
             expArea = data.ExpArea;
             expClient = data.ExpClient;
             expPeriod.Value = 120;

@@ -8,6 +8,7 @@ public partial class Form1
     private Rectangle expArea;
     private Size expClient;
     private Point? expPosition;
+    private int expZoom = 100;
     private ExpReading? previousExp;
     private long nextSample, lastSample, expTimeRemainder;
     private ExpReading? pendingBaseline;
