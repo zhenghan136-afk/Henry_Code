@@ -126,9 +126,8 @@ public partial class Form1
     private async Task<(Bitmap Image, Rectangle Area, Size Client)?> SelectSnapshot(string title, bool whole = false, bool pair = false)
     {
         if (_selecting || _closing) return null;
-        RefreshWindowKeyword();
+        if (!TargetReady()) throw new InvalidOperationException(TargetProblem() + "。");
         var hwnd = FindGameWindow();
-        if (hwnd == IntPtr.Zero) throw new InvalidOperationException("找不到遊戲視窗，請檢查標題關鍵字。");
         var previous = WindowState;
         _selecting = true;
         try

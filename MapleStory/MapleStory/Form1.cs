@@ -124,6 +124,7 @@ namespace MapleStory
             InitializeComponent();
             BuildDashboard();
             _set3CountdownTimer.Tick += Set3CountdownTimer_Tick;
+            pulse.Tick += (_, _) => WatchTarget();
         }
 
         private void Form1_Load(object? sender, EventArgs e)
@@ -151,7 +152,7 @@ namespace MapleStory
             pulse.Start();
 
             RefreshWindowKeyword();
-            if (!TrySelectArtale()) SetStatus("請開啟 Artale 或手動選取視窗");
+            if (!TrySelectArtale()) SetStatus(TargetProblem());
         }
 
         private void cmbTemplate_SelectedIndexChanged(object sender, EventArgs e)
@@ -243,8 +244,43 @@ namespace MapleStory
             if (FindGameWindow() != IntPtr.Zero) return true;
             if (!HasActiveWork && !_set3CountdownTimer.Enabled && !expClock.IsRunning &&
                 !IsGameProcess(_targetHandle) && TrySelectArtale()) return true;
-            SetStatus("請還原遊戲，或至設定與備份選取遊戲視窗");
+            SetStatus(TargetProblem());
             return false;
+        }
+
+        private long _nextTargetCheck;
+
+        // 啟動時遊戲可能還沒開或正最小化，待機期間持續尋找，不必重開助手或手動選取。
+        // 只負責選取，不啟動任何監控。已有經驗統計時不自動更換，避免清空成果。
+        private void WatchTarget()
+        {
+            if (_closing || Now < _nextTargetCheck) return;
+            _nextTargetCheck = Now + 2000;
+            if (HasActiveWork || _set3CountdownTimer.Enabled || expClock.IsRunning || exp.Seconds > 0 || IsGameProcess(_targetHandle)) return;
+            RefreshWindowKeyword();
+            TrySelectArtale();
+        }
+
+        private string _selectProblem = "";
+        private const string NoAccess = "權限不足，請用系統管理員身分開啟助手";
+
+        private static string SelectProblem(int found, bool inaccessible, bool wrongKeyword, bool minimized) =>
+            inaccessible ? NoAccess :
+            found > 1 ? "開了多個 Artale，請手動選取視窗" :
+            found == 1 ? minimized ? "遊戲已最小化，請先還原視窗" : "" :
+            wrongKeyword ? "視窗關鍵字與遊戲標題不符，請修正" : "找不到 Artale，請開啟遊戲或手動選取";
+
+        // 目前不能使用遊戲視窗的實際原因。
+        private string TargetProblem()
+        {
+            if (!IsGameProcess(_targetHandle))
+                return HasActiveWork || _set3CountdownTimer.Enabled || expClock.IsRunning
+                    ? "遊戲未選取或已關閉，請先按 F11 停止" : _selectProblem;
+            if (IsIconic(_targetHandle)) return "遊戲已最小化，請先還原視窗";
+            var title = new StringBuilder(256);
+            GetWindowText(_targetHandle, title, title.Capacity);
+            return title.ToString().Contains(_targetWindowKeyword, StringComparison.OrdinalIgnoreCase)
+                ? "讀不到遊戲畫面，請先還原視窗" : "視窗關鍵字與遊戲標題不符，請修正";
         }
 
         private Button targetButton = null!;
@@ -254,15 +290,15 @@ namespace MapleStory
         private bool TrySelectArtale()
         {
             var matches = new List<(IntPtr Window, uint Pid, DateTime Started)>();
-            bool inaccessible = false;
+            bool inaccessible = false, wrongKeyword = false;
             EnumWindows((window, unused) =>
             {
                 if (!IsWindowVisible(window)) return true;
                 var text = new StringBuilder(256);
                 GetWindowText(window, text, text.Capacity);
                 string title = text.ToString();
-                if (!title.StartsWith("MapleStory Worlds-Artale", StringComparison.OrdinalIgnoreCase) ||
-                    !title.Contains(_targetWindowKeyword, StringComparison.OrdinalIgnoreCase)) return true;
+                if (!title.StartsWith("MapleStory Worlds-Artale", StringComparison.OrdinalIgnoreCase)) return true;
+                if (!title.Contains(_targetWindowKeyword, StringComparison.OrdinalIgnoreCase)) { wrongKeyword = true; return true; }
                 GetWindowThreadProcessId(window, out uint pid);
                 try
                 {
@@ -270,11 +306,12 @@ namespace MapleStory
                     if (p.ProcessName.Equals("msw", StringComparison.OrdinalIgnoreCase))
                         matches.Add((window, pid, p.StartTime));
                 }
-                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
-                { inaccessible = true; }
+                catch (System.ComponentModel.Win32Exception) { inaccessible = true; }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { } // 程序剛好結束
                 return true;
             }, IntPtr.Zero);
-            if (inaccessible || matches.Count != 1 || IsIconic(matches[0].Window)) return false;
+            _selectProblem = SelectProblem(matches.Count, inaccessible, wrongKeyword, matches.Count == 1 && IsIconic(matches[0].Window));
+            if (_selectProblem != "") return false;
             var (hwnd, id, started) = matches[0];
             var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Nexon", "MapleStory Worlds", "msw.exe");
@@ -307,7 +344,10 @@ namespace MapleStory
                 return true;
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
-            { return false; }
+            {
+                _selectProblem = ex is System.ComponentModel.Win32Exception ? NoAccess : "無法確認遊戲程序，請手動選取視窗";
+                return false;
+            }
         }
 
         private void ChooseTarget(Button button)

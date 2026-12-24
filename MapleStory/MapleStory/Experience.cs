@@ -84,7 +84,7 @@ public partial class Form1
             {
                 if (useGameExp.Checked && !TargetReady())
                 {
-                    expStatus.Text = "請還原遊戲或按本頁「選取視窗」";
+                    expStatus.Text = TargetProblem();
                     return;
                 }
                 expClock.Start();
